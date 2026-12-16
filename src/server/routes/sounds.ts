@@ -1,0 +1,283 @@
+import { randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import type { FastifyPluginAsync, FastifyReply } from 'fastify';
+import { asc, desc, eq, like } from 'drizzle-orm';
+import { z } from 'zod';
+import type { AppConfig } from '../config';
+import type { AppDatabase } from '../db/client';
+import { sounds, users } from '../db/schema';
+import { toSoundDto } from '../dto';
+import { AppError, badRequest, forbidden, locked, notFound, tooLarge } from '../http/errors';
+import { ByteLimitTransform } from '../http/byte-limit';
+import { createSoundFromUpload, ALLOWED_EXTENSIONS, validateSoundName } from '../media/upload';
+import type { DataLock } from '../services/data-lock';
+import type { RealtimeService } from '../services/realtime';
+import type { TokenBucketLimiter } from '../services/token-bucket';
+import { requireAuth } from '../auth/guards';
+import type { SoundSort } from '../../shared/types';
+
+export interface SoundRoutesOptions {
+  config: AppConfig;
+  db: AppDatabase;
+  realtime: RealtimeService;
+  dataLock: DataLock;
+  uploadLimiter: TokenBucketLimiter;
+}
+
+const listQuerySchema = z.object({
+  search: z.string().trim().max(100).optional().default(''),
+  sort: z.enum(['newest', 'name', 'plays']).optional().default('newest'),
+});
+
+const nameBodySchema = z.object({
+  name: z.string(),
+});
+
+function canModify(
+  userId: string,
+  isAdminUser: boolean,
+  createdBy: string,
+): boolean {
+  return isAdminUser || userId === createdBy;
+}
+
+function parseRange(
+  rangeHeader: string,
+  size: number,
+): { start: number; end: number } | null {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+  if (!match) return null;
+
+  const [, rawStart, rawEnd] = match;
+  let start = rawStart ? Number.parseInt(rawStart, 10) : Number.NaN;
+  let end = rawEnd ? Number.parseInt(rawEnd, 10) : Number.NaN;
+
+  if (Number.isNaN(start) && Number.isNaN(end)) return null;
+
+  if (Number.isNaN(start)) {
+    const suffixLength = end;
+    if (suffixLength <= 0) return null;
+    start = Math.max(0, size - suffixLength);
+    end = size - 1;
+  } else {
+    if (Number.isNaN(end)) end = size - 1;
+    end = Math.min(end, size - 1);
+  }
+
+  if (start < 0 || start >= size || start > end) return null;
+  return { start, end };
+}
+
+function sendAudio(
+  reply: FastifyReply,
+  filePath: string,
+  size: number,
+  etag: string,
+  rangeHeader: string | undefined,
+): FastifyReply {
+  const baseHeaders = {
+    'Accept-Ranges': 'bytes',
+    'Content-Type': 'audio/mpeg',
+    'Cache-Control': 'private, max-age=31536000, immutable',
+    ETag: etag,
+  };
+
+  if (!rangeHeader) {
+    return reply
+      .headers({ ...baseHeaders, 'Content-Length': String(size) })
+      .send(createReadStream(filePath));
+  }
+
+  const range = parseRange(rangeHeader, size);
+  if (!range) {
+    return reply
+      .code(416)
+      .header('Content-Range', `bytes */${size}`)
+      .send();
+  }
+
+  return reply
+    .code(206)
+    .headers({
+      ...baseHeaders,
+      'Content-Length': String(range.end - range.start + 1),
+      'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
+    })
+    .send(createReadStream(filePath, { start: range.start, end: range.end }));
+}
+
+export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, options) => {
+  const { config, db, realtime, dataLock, uploadLimiter } = options;
+  const activeUploads = new Set<string>();
+
+  app.addHook('preHandler', requireAuth);
+
+  app.get<{ Querystring: { search?: string; sort?: SoundSort } }>(
+    '/api/sounds',
+    async (request) => {
+      const query = listQuerySchema.parse(request.query);
+      const base = db
+        .select({ sound: sounds, uploader: users })
+        .from(sounds)
+        .innerJoin(users, eq(sounds.createdBy, users.id));
+
+      const where = query.search ? like(sounds.name, `%${query.search}%`) : undefined;
+      const order =
+        query.sort === 'name'
+          ? asc(sounds.name)
+          : query.sort === 'plays'
+            ? desc(sounds.playCount)
+            : desc(sounds.createdAt);
+
+      const rows = where ? base.where(where).orderBy(order).all() : base.orderBy(order).all();
+      return { sounds: rows.map((row) => toSoundDto(row.sound, row.uploader)) };
+    },
+  );
+
+  app.post('/api/sounds', async (request, reply) => {
+    if (!request.auth) throw forbidden();
+    if (dataLock.locked) throw locked(dataLock.currentReason ?? undefined);
+    if (activeUploads.has(request.auth.user.id)) {
+      throw new AppError(429, 'RATE_LIMITED', 'An upload is already in progress.');
+    }
+    if (!uploadLimiter.take(request.auth.user.id)) {
+      throw new AppError(429, 'RATE_LIMITED', 'Upload limit reached. Try again later.');
+    }
+
+    activeUploads.add(request.auth.user.id);
+    let tempPath: string | undefined;
+    let requestedName: string | undefined;
+
+    try {
+      const parts = request.parts();
+      let fileName: string | undefined;
+
+      for await (const part of parts) {
+        if (part.type === 'field') {
+          if (part.fieldname === 'name') requestedName = String(part.value);
+          continue;
+        }
+
+        if (fileName) {
+          part.file.resume();
+          throw badRequest('Only one file can be uploaded at a time.');
+        }
+
+        fileName = part.filename;
+        const extension = path.extname(part.filename).toLowerCase();
+        if (!ALLOWED_EXTENSIONS.has(extension)) {
+          part.file.resume();
+          throw badRequest(
+            'Unsupported file type. Use MP3, MP4, M4A, WAV, OGG, OPUS, or WEBM.',
+            'UNSUPPORTED_TYPE',
+          );
+        }
+
+        await fs.mkdir(config.tmpDir, { recursive: true });
+        tempPath = path.join(config.tmpDir, `upload-${randomUUID()}${extension}`);
+
+        await pipeline(
+          part.file,
+          new ByteLimitTransform(config.maxUploadBytes),
+          createWriteStream(tempPath),
+        );
+
+        if (part.file.truncated) {
+          throw tooLarge(`Files must be ${Math.floor(config.maxUploadBytes / 1024 / 1024)} MB or smaller.`);
+        }
+      }
+
+      if (!tempPath || !fileName) {
+        throw badRequest('No file was uploaded.');
+      }
+
+      const stats = await fs.stat(tempPath);
+      if (stats.size === 0) throw badRequest('The uploaded file is empty.');
+
+      const row = await createSoundFromUpload({
+        db,
+        config,
+        inputPath: tempPath,
+        originalFileName: fileName,
+        requestedName,
+        userId: request.auth.user.id,
+      });
+
+      const sound = toSoundDto(row, request.auth.user);
+      realtime.emitSoundCreated(sound);
+      return reply.code(201).send({ sound });
+    } finally {
+      activeUploads.delete(request.auth.user.id);
+      if (tempPath) await fs.rm(tempPath, { force: true }).catch(() => undefined);
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/api/sounds/:id/audio', async (request, reply) => {
+    if (!request.auth) throw forbidden();
+    const row = db.select().from(sounds).where(eq(sounds.id, request.params.id)).get();
+    if (!row) throw notFound('Sound not found.');
+
+    const filePath = path.join(config.soundsDir, path.basename(row.fileName));
+    let stats;
+    try {
+      stats = await fs.stat(filePath);
+    } catch {
+      throw notFound('The audio file is missing.');
+    }
+
+    if (!stats.isFile()) throw notFound('The audio file is missing.');
+
+    const etag = `"sound-${row.id}"`;
+    if (request.headers['if-none-match'] === etag) {
+      return reply.code(304).header('ETag', etag).send();
+    }
+
+    return sendAudio(reply, filePath, stats.size, etag, request.headers.range);
+  });
+
+  app.patch<{ Params: { id: string } }>('/api/sounds/:id', async (request) => {
+    if (!request.auth) throw forbidden();
+    if (dataLock.locked) throw locked(dataLock.currentReason ?? undefined);
+
+    const body = nameBodySchema.parse(request.body);
+    const name = validateSoundName(body.name);
+    const row = db.select().from(sounds).where(eq(sounds.id, request.params.id)).get();
+    if (!row) throw notFound('Sound not found.');
+    if (!canModify(request.auth.user.id, request.auth.isAdmin, row.createdBy)) {
+      throw forbidden('You can only edit your own sounds.');
+    }
+
+    const now = Date.now();
+    db.update(sounds)
+      .set({ name, updatedAt: now })
+      .where(eq(sounds.id, row.id))
+      .run();
+
+    const uploader = db.select().from(users).where(eq(users.id, row.createdBy)).get();
+    if (!uploader) throw notFound('The sound uploader no longer exists.');
+
+    const updated = { ...row, name, updatedAt: now };
+    const sound = toSoundDto(updated, uploader);
+    realtime.emitSoundUpdated(sound);
+    return { sound };
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/sounds/:id', async (request, reply) => {
+    if (!request.auth) throw forbidden();
+    if (dataLock.locked) throw locked(dataLock.currentReason ?? undefined);
+
+    const row = db.select().from(sounds).where(eq(sounds.id, request.params.id)).get();
+    if (!row) throw notFound('Sound not found.');
+    if (!canModify(request.auth.user.id, request.auth.isAdmin, row.createdBy)) {
+      throw forbidden('You can only delete your own sounds.');
+    }
+
+    db.delete(sounds).where(eq(sounds.id, row.id)).run();
+    await fs.rm(path.join(config.soundsDir, path.basename(row.fileName)), { force: true });
+    realtime.emitSoundDeleted(row.id);
+    return reply.code(204).send();
+  });
+};
