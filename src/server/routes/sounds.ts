@@ -9,10 +9,17 @@ import { z } from 'zod';
 import type { AppConfig } from '../config';
 import type { AppDatabase } from '../db/client';
 import { sounds, users } from '../db/schema';
-import { toSoundDto } from '../dto';
+import { toSoundDraftDto, toSoundDto } from '../dto';
 import { AppError, badRequest, forbidden, locked, notFound, tooLarge } from '../http/errors';
 import { ByteLimitTransform } from '../http/byte-limit';
-import { createSoundFromUpload, ALLOWED_EXTENSIONS, validateSoundName } from '../media/upload';
+import { DraftStore, type SoundDraft } from '../media/drafts';
+import { extractWaveform } from '../media/ffmpeg';
+import {
+  createDraftFromUpload,
+  finalizeDraft,
+  ALLOWED_EXTENSIONS,
+  validateSoundName,
+} from '../media/upload';
 import type { DataLock } from '../services/data-lock';
 import type { RealtimeService } from '../services/realtime';
 import type { TokenBucketLimiter } from '../services/token-bucket';
@@ -34,6 +41,12 @@ const listQuerySchema = z.object({
 
 const nameBodySchema = z.object({
   name: z.string(),
+});
+
+const finalizeDraftBodySchema = z.object({
+  name: z.string().max(100).optional(),
+  startSeconds: z.number().finite(),
+  endSeconds: z.number().finite(),
 });
 
 function canModify(
@@ -112,8 +125,20 @@ function sendAudio(
 export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, options) => {
   const { config, db, realtime, dataLock, uploadLimiter } = options;
   const activeUploads = new Set<string>();
+  const drafts = new DraftStore();
 
   app.addHook('preHandler', requireAuth);
+  app.addHook('onClose', async () => {
+    await drafts.close();
+  });
+
+  function getOwnedDraft(id: string, userId: string): SoundDraft {
+    const draft = drafts.get(id);
+    if (!draft || draft.userId !== userId) {
+      throw notFound('Upload not found or expired.');
+    }
+    return draft;
+  }
 
   app.get<{ Querystring: { search?: string; sort?: SoundSort } }>(
     '/api/sounds',
@@ -137,7 +162,7 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
     },
   );
 
-  app.post('/api/sounds', async (request, reply) => {
+  app.post('/api/sounds/drafts', async (request, reply) => {
     if (!request.auth) throw forbidden();
     if (dataLock.locked) throw locked(dataLock.currentReason ?? undefined);
     if (activeUploads.has(request.auth.user.id)) {
@@ -197,8 +222,7 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
       const stats = await fs.stat(tempPath);
       if (stats.size === 0) throw badRequest('The uploaded file is empty.');
 
-      const row = await createSoundFromUpload({
-        db,
+      const draft = await createDraftFromUpload({
         config,
         inputPath: tempPath,
         originalFileName: fileName,
@@ -206,14 +230,92 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
         userId: request.auth.user.id,
       });
 
-      const sound = toSoundDto(row, request.auth.user);
-      realtime.emitSoundCreated(sound);
-      return reply.code(201).send({ sound });
+      drafts.add(draft);
+      return reply.code(201).send({ draft: toSoundDraftDto(draft, config) });
     } finally {
       activeUploads.delete(request.auth.user.id);
       if (tempPath) await fs.rm(tempPath, { force: true }).catch(() => undefined);
     }
   });
+
+  app.get<{ Params: { id: string } }>(
+    '/api/sounds/drafts/:id/audio',
+    async (request, reply) => {
+      if (!request.auth) throw forbidden();
+      const draft = getOwnedDraft(request.params.id, request.auth.user.id);
+
+      let stats;
+      try {
+        stats = await fs.stat(draft.filePath);
+      } catch {
+        throw notFound('The uploaded audio is missing.');
+      }
+
+      if (!stats.isFile()) throw notFound('The uploaded audio is missing.');
+
+      const etag = `"draft-${draft.id}"`;
+      if (request.headers['if-none-match'] === etag) {
+        return reply.code(304).header('ETag', etag).send();
+      }
+
+      return sendAudio(reply, draft.filePath, stats.size, etag, request.headers.range);
+    },
+  );
+
+  app.get<{ Params: { id: string } }>(
+    '/api/sounds/drafts/:id/waveform',
+    async (request) => {
+      if (!request.auth) throw forbidden();
+      const draft = getOwnedDraft(request.params.id, request.auth.user.id);
+
+      if (!draft.waveform) {
+        draft.waveform = await extractWaveform(
+          draft.filePath,
+          320,
+          config.maxSourceDurationSeconds,
+        );
+      }
+
+      return { peaks: draft.waveform, durationMs: draft.durationMs };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/sounds/drafts/:id/finalize',
+    async (request) => {
+      if (!request.auth) throw forbidden();
+      if (dataLock.locked) throw locked(dataLock.currentReason ?? undefined);
+      const draft = getOwnedDraft(request.params.id, request.auth.user.id);
+      const body = finalizeDraftBodySchema.parse(request.body);
+
+      const row = await finalizeDraft({
+        db,
+        config,
+        draft,
+        requestedName: body.name,
+        startSeconds: body.startSeconds,
+        endSeconds: body.endSeconds,
+      });
+
+      await drafts.remove(draft.id);
+
+      const sound = toSoundDto(row, request.auth.user);
+      realtime.emitSoundCreated(sound);
+      return { sound };
+    },
+  );
+
+  app.delete<{ Params: { id: string } }>(
+    '/api/sounds/drafts/:id',
+    async (request, reply) => {
+      if (!request.auth) throw forbidden();
+      const draft = drafts.get(request.params.id);
+      if (draft && draft.userId === request.auth.user.id) {
+        await drafts.remove(draft.id);
+      }
+      return reply.code(204).send();
+    },
+  );
 
   app.get<{ Params: { id: string } }>('/api/sounds/:id/audio', async (request, reply) => {
     if (!request.auth) throw forbidden();

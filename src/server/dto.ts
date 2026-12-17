@@ -1,5 +1,7 @@
-import type { SoundDto, UserSummary } from '../shared/types';
+import type { SoundDraftDto, SoundDto, UserSummary } from '../shared/types';
+import type { AppConfig } from './config';
 import type { SoundRow, UserRow } from './db/schema';
+import type { SoundDraft } from './media/drafts';
 
 export function avatarUrl(user: Pick<UserRow, 'id' | 'avatarHash'>): string | null {
   if (!user.avatarHash) return null;
@@ -24,5 +26,16 @@ export function toSoundDto(sound: SoundRow, uploader: UserRow): SoundDto {
     createdAt: sound.createdAt,
     playCount: sound.playCount,
     uploader: toUserSummary(uploader),
+  };
+}
+
+export function toSoundDraftDto(draft: SoundDraft, config: AppConfig): SoundDraftDto {
+  return {
+    id: draft.id,
+    name: draft.name,
+    durationMs: draft.durationMs,
+    maxDurationMs: Math.round(config.maxOutputDurationSeconds * 1000),
+    audioUrl: `/api/sounds/drafts/${draft.id}/audio`,
+    waveformUrl: `/api/sounds/drafts/${draft.id}/waveform`,
   };
 }

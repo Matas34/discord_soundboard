@@ -15,6 +15,20 @@ export interface SoundDto {
   uploader: UserSummary;
 }
 
+export interface SoundDraftDto {
+  id: string;
+  name: string;
+  durationMs: number;
+  maxDurationMs: number;
+  audioUrl: string;
+  waveformUrl: string;
+}
+
+export interface SoundWaveform {
+  peaks: number[];
+  durationMs: number;
+}
+
 export interface MeResponse {
   user: UserSummary;
   isAdmin: boolean;

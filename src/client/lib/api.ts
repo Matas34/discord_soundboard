@@ -3,8 +3,10 @@ import type {
   ApiErrorShape,
   ImportSummary,
   MeResponse,
+  SoundDraftDto,
   SoundDto,
   SoundSort,
+  SoundWaveform,
 } from '../../shared/types';
 
 export class ApiError extends Error {
@@ -83,18 +85,18 @@ export function importBackup(file: File): Promise<ImportSummary> {
   return apiFetch<ImportSummary>('/api/admin/import', { method: 'POST', body });
 }
 
-export function uploadSound(
+export function uploadDraft(
   file: File,
   name: string,
   onProgress: (percent: number) => void,
-): Promise<SoundDto> {
+): Promise<SoundDraftDto> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const form = new FormData();
     if (name.trim()) form.append('name', name.trim());
     form.append('file', file, file.name);
 
-    xhr.open('POST', '/api/sounds');
+    xhr.open('POST', '/api/sounds/drafts');
     xhr.withCredentials = true;
 
     xhr.upload.onprogress = (event) => {
@@ -109,7 +111,7 @@ export function uploadSound(
 
     xhr.onload = () => {
       interface UploadResponse {
-        sound?: SoundDto;
+        draft?: SoundDraftDto;
         error?: { code?: string; message?: string };
       }
 
@@ -120,8 +122,8 @@ export function uploadSound(
         // Ignore malformed response.
       }
 
-      if (xhr.status >= 200 && xhr.status < 300 && payload?.sound) {
-        resolve(payload.sound);
+      if (xhr.status >= 200 && xhr.status < 300 && payload?.draft) {
+        resolve(payload.draft);
         return;
       }
 
@@ -135,6 +137,31 @@ export function uploadSound(
     };
 
     xhr.send(form);
+  });
+}
+
+export function getDraftWaveform(id: string, signal?: AbortSignal): Promise<SoundWaveform> {
+  return apiFetch<SoundWaveform>(`/api/sounds/drafts/${encodeURIComponent(id)}/waveform`, {
+    signal,
+  });
+}
+
+export function finalizeDraft(
+  id: string,
+  input: { name: string; startSeconds: number; endSeconds: number },
+): Promise<{ sound: SoundDto }> {
+  return apiFetch<{ sound: SoundDto }>(
+    `/api/sounds/drafts/${encodeURIComponent(id)}/finalize`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function deleteDraft(id: string): Promise<void> {
+  return apiFetch<void>(`/api/sounds/drafts/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
   });
 }
 

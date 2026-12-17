@@ -34,6 +34,7 @@ const envSchema = z.object({
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
 
   MAX_UPLOAD_BYTES: z.coerce.number().int().positive().default(100 * 1024 * 1024),
+  MAX_SOURCE_DURATION_SECONDS: z.coerce.number().positive().default(600),
   MAX_OUTPUT_DURATION_SECONDS: z.coerce.number().positive().default(45),
   UPLOAD_RATE_LIMIT_PER_HOUR: z.coerce.number().positive().default(10),
 
@@ -69,6 +70,7 @@ export interface AppConfig {
   trustProxy: boolean;
   sessionTtlDays: number;
   maxUploadBytes: number;
+  maxSourceDurationSeconds: number;
   maxOutputDurationSeconds: number;
   uploadRateLimitPerHour: number;
   maxImportBytes: number;
@@ -118,6 +120,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     trustProxy: parsed.TRUST_PROXY ?? isProduction,
     sessionTtlDays: parsed.SESSION_TTL_DAYS,
     maxUploadBytes: parsed.MAX_UPLOAD_BYTES,
+    maxSourceDurationSeconds: parsed.MAX_SOURCE_DURATION_SECONDS,
     maxOutputDurationSeconds: parsed.MAX_OUTPUT_DURATION_SECONDS,
     uploadRateLimitPerHour: parsed.UPLOAD_RATE_LIMIT_PER_HOUR,
     maxImportBytes: parsed.MAX_IMPORT_BYTES,
