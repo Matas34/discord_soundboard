@@ -8,7 +8,8 @@ them to a shared listening room.
 
 - Discord OAuth login restricted to one guild
 - Global library; uploads are stripped of video and normalized to MP3
-- Limits: 45 seconds and 100 MB per upload
+- After upload, a waveform clipping screen lets you preview and keep only the wanted part
+- Limits: 10 minutes and 100 MB per upload, 45 seconds per saved clip
 - One play button: local playback when not in the room, broadcast when joined
 - Same sound restarts; different sounds overlap
 - Shared perceptual volume curve with a persistent mute button
@@ -77,8 +78,10 @@ APP_SECRET=...
 ```
 
 No trailing slash on URLs. `ALLOWED_GUILD_ID`, `ADMIN_DISCORD_IDS`, upload
-limits, `COOKIE_SECURE=true`, and `TRUST_PROXY=true` are prefilled in
-`.env.example`. `.env` is gitignored and excluded from the Docker image.
+limits (`MAX_UPLOAD_BYTES`, `MAX_SOURCE_DURATION_SECONDS`,
+`MAX_OUTPUT_DURATION_SECONDS`), `COOKIE_SECURE=true`, and `TRUST_PROXY=true`
+are prefilled in `.env.example`. `.env` is gitignored and excluded from the
+Docker image.
 
 ### 3. Tailscale Funnel
 
@@ -183,7 +186,8 @@ manually, stop the app, replace the contents of `data/`, and start it again.
 - Only members of the configured Discord guild can log in; there is no public
   signup. Admins are configured via `ADMIN_DISCORD_IDS`.
 - Uploads are streamed to disk, size/duration limited, and transcoded with
-  `ffmpeg` inside the container.
+  `ffmpeg` inside the container. They stay as temporary drafts until a clip is
+  confirmed, then the selected range is cut and added to the library.
 - If Funnel returns `502`, check `docker compose ps`, local `/health`, and
   `tailscale funnel status`.
 - If Tailscale says `access denied`, run

@@ -5,7 +5,8 @@ import type { AppConfig } from '../config';
 import type { AppDatabase } from '../db/client';
 import { sounds, type SoundRow } from '../db/schema';
 import { badRequest, unprocessable } from '../http/errors';
-import { probeMedia, transcodeToMp3 } from './ffmpeg';
+import type { SoundDraft } from './drafts';
+import { clipMp3, probeMedia, transcodeToMp3 } from './ffmpeg';
 
 export const ALLOWED_EXTENSIONS = new Set([
   '.mp3',
@@ -16,6 +17,8 @@ export const ALLOWED_EXTENSIONS = new Set([
   '.opus',
   '.webm',
 ]);
+
+export const MIN_CLIP_DURATION_SECONDS = 0.2;
 
 export function normalizeSoundName(raw: string | undefined, fallbackFile: string): string {
   const withoutExtension = path.basename(fallbackFile, path.extname(fallbackFile));
@@ -31,8 +34,7 @@ export function validateSoundName(raw: string): string {
   return name;
 }
 
-export interface CreateSoundInput {
-  db: AppDatabase;
+export interface CreateDraftInput {
   config: AppConfig;
   inputPath: string;
   originalFileName: string;
@@ -40,28 +42,136 @@ export interface CreateSoundInput {
   userId: string;
 }
 
-export async function createSoundFromUpload(input: CreateSoundInput): Promise<SoundRow> {
-  const { db, config, inputPath, originalFileName, requestedName, userId } = input;
+/**
+ * Converts the uploaded file to a normalized MP3 and keeps it in the temporary
+ * directory. Nothing is added to the library until the user confirms a clip.
+ */
+export async function createDraftFromUpload(input: CreateDraftInput): Promise<SoundDraft> {
+  const { config, inputPath, originalFileName, requestedName, userId } = input;
   const probe = await probeMedia(inputPath);
 
-  if (probe.durationSeconds > config.maxOutputDurationSeconds + 0.05) {
+  if (probe.durationSeconds > config.maxSourceDurationSeconds + 0.05) {
     throw unprocessable(
-      `Sounds must be ${config.maxOutputDurationSeconds} seconds or shorter.`,
+      `Files must be ${config.maxSourceDurationSeconds} seconds or shorter.`,
       'TOO_LONG',
     );
   }
+
+  const id = randomUUID();
+  const draftPath = path.join(config.tmpDir, `draft-${id}.mp3`);
+
+  try {
+    await transcodeToMp3(inputPath, draftPath, config.maxSourceDurationSeconds);
+    const outputProbe = await probeMedia(draftPath);
+
+    if (outputProbe.durationSeconds > config.maxSourceDurationSeconds + 0.5) {
+      throw unprocessable(
+        `Files must be ${config.maxSourceDurationSeconds} seconds or shorter.`,
+        'TOO_LONG',
+      );
+    }
+
+    return {
+      id,
+      userId,
+      filePath: draftPath,
+      name: normalizeSoundName(requestedName, originalFileName),
+      originalFileName,
+      durationMs: Math.max(1, Math.round(outputProbe.durationSeconds * 1000)),
+      createdAt: Date.now(),
+    };
+  } catch (error) {
+    await fs.rm(draftPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+export interface ValidatedClipRange {
+  startSeconds: number;
+  endSeconds: number;
+}
+
+export function validateClipRange(
+  startSeconds: number,
+  endSeconds: number,
+  sourceDurationSeconds: number,
+  maxDurationSeconds: number,
+): ValidatedClipRange {
+  if (!Number.isFinite(startSeconds) || !Number.isFinite(endSeconds)) {
+    throw badRequest('Choose a valid clip range.', 'INVALID_CLIP');
+  }
+
+  if (startSeconds < 0) {
+    throw badRequest('The clip must start at or after 0 seconds.', 'INVALID_CLIP');
+  }
+
+  if (endSeconds <= startSeconds) {
+    throw badRequest('The clip must end after it starts.', 'INVALID_CLIP');
+  }
+
+  const sourceEnd = Math.max(0, sourceDurationSeconds);
+  const start = Math.min(startSeconds, sourceEnd);
+  const end = Math.min(endSeconds, sourceEnd);
+  const length = end - start;
+  const minLength = Math.min(MIN_CLIP_DURATION_SECONDS, sourceEnd);
+
+  if (length < minLength) {
+    throw badRequest(
+      `The clip must be at least ${MIN_CLIP_DURATION_SECONDS} seconds long.`,
+      'INVALID_CLIP',
+    );
+  }
+
+  if (length > maxDurationSeconds + 0.05) {
+    throw unprocessable(
+      `Clips must be ${maxDurationSeconds} seconds or shorter.`,
+      'TOO_LONG',
+    );
+  }
+
+  return { startSeconds: start, endSeconds: end };
+}
+
+export interface FinalizeDraftInput {
+  db: AppDatabase;
+  config: AppConfig;
+  draft: SoundDraft;
+  requestedName?: string;
+  startSeconds: number;
+  endSeconds: number;
+}
+
+/**
+ * Cuts the requested section out of a draft, stores it as a sound, and returns
+ * the new library row. The draft itself is removed by the route after success.
+ */
+export async function finalizeDraft(input: FinalizeDraftInput): Promise<SoundRow> {
+  const { db, config, draft, requestedName, startSeconds, endSeconds } = input;
+  const probe = await probeMedia(draft.filePath);
+  const range = validateClipRange(
+    startSeconds,
+    endSeconds,
+    probe.durationSeconds,
+    config.maxOutputDurationSeconds,
+  );
 
   const soundId = randomUUID();
   const tempOutput = path.join(config.tmpDir, `${soundId}.mp3`);
   const finalPath = path.join(config.soundsDir, `${soundId}.mp3`);
 
   try {
-    await transcodeToMp3(inputPath, tempOutput, config.maxOutputDurationSeconds);
+    await clipMp3(
+      draft.filePath,
+      tempOutput,
+      range.startSeconds,
+      range.endSeconds - range.startSeconds,
+    );
+
     const outputProbe = await probeMedia(tempOutput);
 
     if (outputProbe.durationSeconds > config.maxOutputDurationSeconds + 0.5) {
       throw unprocessable(
-        `Sounds must be ${config.maxOutputDurationSeconds} seconds or shorter.`,
+        `Clips must be ${config.maxOutputDurationSeconds} seconds or shorter.`,
         'TOO_LONG',
       );
     }
@@ -72,11 +182,11 @@ export async function createSoundFromUpload(input: CreateSoundInput): Promise<So
     const now = Date.now();
     const row: SoundRow = {
       id: soundId,
-      name: normalizeSoundName(requestedName, originalFileName),
+      name: normalizeSoundName(requestedName ?? draft.name, draft.originalFileName),
       fileName: `${soundId}.mp3`,
-      durationMs: Math.round(outputProbe.durationSeconds * 1000),
+      durationMs: Math.max(1, Math.round(outputProbe.durationSeconds * 1000)),
       sizeBytes: stats.size,
-      createdBy: userId,
+      createdBy: draft.userId,
       createdAt: now,
       updatedAt: now,
       playCount: 0,
@@ -91,7 +201,7 @@ export async function createSoundFromUpload(input: CreateSoundInput): Promise<So
 
     return row;
   } catch (error) {
-    await fs.rm(tempOutput, { force: true });
+    await fs.rm(tempOutput, { force: true }).catch(() => undefined);
     throw error;
   }
 }

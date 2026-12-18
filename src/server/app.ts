@@ -13,6 +13,7 @@ import type { AppDatabase } from './db/client';
 import { getAuthContext, getRequestSessionToken } from './auth/session';
 import { authRoutes } from './auth/routes';
 import { soundRoutes } from './routes/sounds';
+import { cleanupOrphanedDrafts } from './media/drafts';
 import { adminRoutes } from './routes/admin';
 import { systemRoutes } from './routes/system';
 import type { RealtimeService } from './services/realtime';
@@ -41,6 +42,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
   fs.mkdirSync(config.soundsDir, { recursive: true });
   fs.mkdirSync(config.tmpDir, { recursive: true });
   fs.mkdirSync(config.backupsDir, { recursive: true });
+  await cleanupOrphanedDrafts(config.tmpDir);
 
   const app = Fastify({
     logger: { level: config.logLevel },
