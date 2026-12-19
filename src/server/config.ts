@@ -25,6 +25,14 @@ const envSchema = z.object({
   DISCORD_CLIENT_ID: z.string().min(1),
   DISCORD_CLIENT_SECRET: z.string().min(1),
   DISCORD_REDIRECT_URI: z.string().url(),
+  DISCORD_BOT_TOKEN: z.string().optional(),
+  DISCORD_BOT_MAX_VOICES: z.coerce.number().int().min(1).max(64).default(16),
+  DISCORD_BOT_EMPTY_CHANNEL_GRACE_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(300)
+    .default(10),
   ALLOWED_GUILD_ID: snowflake,
   ADMIN_DISCORD_IDS: z.string().default(''),
   APP_SECRET: z.string().min(32),
@@ -63,6 +71,9 @@ export interface AppConfig {
   discordClientId: string;
   discordClientSecret: string;
   discordRedirectUri: string;
+  discordBotToken: string | null;
+  botMaxVoices: number;
+  botEmptyChannelGraceSeconds: number;
   allowedGuildId: string;
   adminDiscordIds: string[];
   appSecret: string;
@@ -113,6 +124,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     discordClientId: parsed.DISCORD_CLIENT_ID,
     discordClientSecret: parsed.DISCORD_CLIENT_SECRET,
     discordRedirectUri: parsed.DISCORD_REDIRECT_URI,
+    discordBotToken: parsed.DISCORD_BOT_TOKEN?.trim() || null,
+    botMaxVoices: parsed.DISCORD_BOT_MAX_VOICES,
+    botEmptyChannelGraceSeconds: parsed.DISCORD_BOT_EMPTY_CHANNEL_GRACE_SECONDS,
     allowedGuildId: parsed.ALLOWED_GUILD_ID,
     adminDiscordIds: parseAdminIds(parsed.ADMIN_DISCORD_IDS),
     appSecret: parsed.APP_SECRET,

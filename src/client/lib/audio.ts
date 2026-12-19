@@ -1,6 +1,3 @@
-const SILENT_WAV =
-  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQQAAAAAAP//';
-
 class AudioEngine {
   private volume = 0.8;
   private active = new Map<string, HTMLAudioElement>();
@@ -12,16 +9,6 @@ class AudioEngine {
 
   getVolume(): number {
     return this.volume;
-  }
-
-  async unlock(): Promise<void> {
-    const audio = new Audio(SILENT_WAV);
-    audio.volume = 0;
-    try {
-      await audio.play();
-    } catch {
-      // A later click can try again.
-    }
   }
 
   async play(soundId: string): Promise<void> {

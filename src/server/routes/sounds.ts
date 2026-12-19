@@ -23,6 +23,7 @@ import {
 import type { DataLock } from '../services/data-lock';
 import type { RealtimeService } from '../services/realtime';
 import type { TokenBucketLimiter } from '../services/token-bucket';
+import type { BotService } from '../bot/service';
 import { requireAuth } from '../auth/guards';
 import type { SoundSort } from '../../shared/types';
 
@@ -30,6 +31,7 @@ export interface SoundRoutesOptions {
   config: AppConfig;
   db: AppDatabase;
   realtime: RealtimeService;
+  bot: BotService;
   dataLock: DataLock;
   uploadLimiter: TokenBucketLimiter;
 }
@@ -123,7 +125,7 @@ function sendAudio(
 }
 
 export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, options) => {
-  const { config, db, realtime, dataLock, uploadLimiter } = options;
+  const { config, db, realtime, bot, dataLock, uploadLimiter } = options;
   const activeUploads = new Set<string>();
   const drafts = new DraftStore();
 
@@ -378,6 +380,7 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
     }
 
     db.delete(sounds).where(eq(sounds.id, row.id)).run();
+    bot.stopSound(row.id);
     await fs.rm(path.join(config.soundsDir, path.basename(row.fileName)), { force: true });
     realtime.emitSoundDeleted(row.id);
     return reply.code(204).send();

@@ -5,15 +5,13 @@ import {
   Shield,
   Square,
   Upload,
-  Users,
   Volume2,
   VolumeX,
-  WifiOff,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { MeResponse } from '../../shared/types';
-import { useRoom } from '../context/RoomContext';
+import { usePlayback } from '../context/PlaybackContext';
 import { logout } from '../lib/api';
 import { Avatar } from './Avatar';
 
@@ -23,7 +21,7 @@ interface HeaderProps {
 }
 
 export function Header({ me, onUpload }: HeaderProps) {
-  const room = useRoom();
+  const playback = usePlayback();
   const queryClient = useQueryClient();
 
   const handleLogout = async (): Promise<void> => {
@@ -46,81 +44,34 @@ export function Header({ me, onUpload }: HeaderProps) {
           <span className="text-lg font-bold tracking-tight text-white">Soundboard</span>
         </Link>
 
-        <div className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] px-2 py-1.5">
-          {room.joined ? (
-            room.connected ? (
-              <>
-                <span className="ml-1 h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.8)]" />
-                <span className="flex items-center gap-1.5 text-xs font-medium text-emerald-200">
-                  <Users className="h-3.5 w-3.5" />
-                  {room.participants.length} in room
-                </span>
-                <div className="flex -space-x-1.5">
-                  {room.participants.slice(0, 5).map((participant) => (
-                    <Avatar key={participant.id} user={participant} size="sm" />
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={room.leaveRoom}
-                  className="ml-1 rounded-full border border-white/10 px-3 py-1 text-xs font-medium text-slate-200 transition hover:border-rose-400/40 hover:bg-rose-400/10 hover:text-rose-200"
-                >
-                  Leave room
-                </button>
-              </>
-            ) : (
-              <>
-                <WifiOff className="ml-1 h-3.5 w-3.5 text-amber-300" />
-                <span className="text-xs font-medium text-amber-200">Reconnecting…</span>
-                <button
-                  type="button"
-                  onClick={room.leaveRoom}
-                  className="ml-1 rounded-full border border-white/10 px-3 py-1 text-xs font-medium text-slate-200 transition hover:bg-white/10"
-                >
-                  Cancel
-                </button>
-              </>
-            )
-          ) : (
-            <>
-              <span className="ml-1 h-2 w-2 rounded-full bg-slate-500" />
-              <span className="text-xs font-medium text-slate-300">Local mode</span>
-              <button
-                type="button"
-                onClick={room.joinRoom}
-                className="ml-1 rounded-full bg-gradient-to-r from-cyan-400 to-violet-500 px-3 py-1 text-xs font-semibold text-slate-950 transition hover:brightness-110"
-              >
-                Join room
-              </button>
-            </>
-          )}
-        </div>
-
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={room.stopAll}
+            onClick={playback.stopAll}
             className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 px-3 text-xs font-medium text-slate-300 transition hover:border-white/20 hover:bg-white/5 hover:text-white"
-            title="Stop all sounds"
+            title="Stop all sounds (local and Discord)"
           >
             <Square className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Stop all</span>
           </button>
 
-          <div className="hidden items-center gap-2 rounded-xl border border-white/10 px-3 py-1.5 md:flex">
+          <div
+            className="hidden items-center gap-2 rounded-xl border border-white/10 px-3 py-1.5 md:flex"
+            title="Local browser playback volume (Discord output uses your Discord volume)"
+          >
             <button
               type="button"
-              onClick={room.toggleMute}
+              onClick={playback.toggleMute}
               className={`rounded p-0.5 transition hover:bg-white/10 ${
-                room.muted || room.volume === 0
+                playback.muted || playback.volume === 0
                   ? 'text-rose-300'
                   : 'text-slate-400 hover:text-white'
               }`}
-              title={room.muted || room.volume === 0 ? 'Unmute' : 'Mute'}
-              aria-label="Mute"
-              aria-pressed={room.muted || room.volume === 0}
+              title={playback.muted || playback.volume === 0 ? 'Unmute local playback' : 'Mute local playback'}
+              aria-label="Mute local playback"
+              aria-pressed={playback.muted || playback.volume === 0}
             >
-              {room.muted || room.volume === 0 ? (
+              {playback.muted || playback.volume === 0 ? (
                 <VolumeX className="h-4 w-4" />
               ) : (
                 <Volume2 className="h-4 w-4" />
@@ -131,10 +82,10 @@ export function Header({ me, onUpload }: HeaderProps) {
               min="0"
               max="1"
               step="0.01"
-              value={room.volume}
-              onChange={(event) => room.setVolume(Number(event.target.value))}
+              value={playback.volume}
+              onChange={(event) => playback.setVolume(Number(event.target.value))}
               className="h-1.5 w-20 cursor-pointer accent-cyan-400"
-              aria-label="Volume"
+              aria-label="Local playback volume"
             />
           </div>
 

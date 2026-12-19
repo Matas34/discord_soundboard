@@ -17,9 +17,9 @@ import { cleanupOrphanedDrafts } from './media/drafts';
 import { adminRoutes } from './routes/admin';
 import { systemRoutes } from './routes/system';
 import type { RealtimeService } from './services/realtime';
-import type { RoomManager } from './realtime/room';
 import type { DataLock } from './services/data-lock';
 import type { TokenBucketLimiter } from './services/token-bucket';
+import type { BotService } from './bot/service';
 import { AppError } from './http/errors';
 
 export interface AppDependencies {
@@ -27,7 +27,7 @@ export interface AppDependencies {
   db: AppDatabase;
   sqlite: Database.Database;
   realtime: RealtimeService;
-  room: RoomManager;
+  bot: BotService;
   dataLock: DataLock;
   uploadLimiter: TokenBucketLimiter;
 }
@@ -37,7 +37,7 @@ function errorBody(code: string, message: string) {
 }
 
 export async function createApp(deps: AppDependencies): Promise<FastifyInstance> {
-  const { config, db, sqlite, realtime, dataLock, uploadLimiter } = deps;
+  const { config, db, sqlite, realtime, bot, dataLock, uploadLimiter } = deps;
 
   fs.mkdirSync(config.soundsDir, { recursive: true });
   fs.mkdirSync(config.tmpDir, { recursive: true });
@@ -185,6 +185,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
     config,
     db,
     realtime,
+    bot,
     dataLock,
     uploadLimiter,
   });

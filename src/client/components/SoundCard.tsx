@@ -3,7 +3,7 @@ import { Loader2, MoreVertical, Pencil, Play, Trash2 } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { MeResponse, SoundDto } from '../../shared/types';
-import { useRoom } from '../context/RoomContext';
+import { usePlayback } from '../context/PlaybackContext';
 import { deleteSound, renameSound } from '../lib/api';
 import { formatDuration, formatRelativeTime } from '../lib/format';
 import { Avatar } from './Avatar';
@@ -14,7 +14,7 @@ interface SoundCardProps {
 }
 
 export function SoundCard({ sound, me }: SoundCardProps) {
-  const room = useRoom();
+  const playback = usePlayback();
   const queryClient = useQueryClient();
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -66,12 +66,16 @@ export function SoundCard({ sound, me }: SoundCardProps) {
 
   const handlePlay = async (): Promise<void> => {
     try {
-      await room.playSound(sound.id);
+      await playback.playSound(sound.id);
       setPlaying(true);
       if (playTimer.current !== null) window.clearTimeout(playTimer.current);
       playTimer.current = window.setTimeout(() => setPlaying(false), sound.durationMs);
-    } catch {
-      toast.error('Could not play the sound. Check your browser audio permissions.');
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : 'Could not play the sound. Check your browser audio permissions.',
+      );
     }
   };
 
@@ -164,11 +168,6 @@ export function SoundCard({ sound, me }: SoundCardProps) {
       <div className="flex items-center gap-2 border-t border-white/5 pt-3">
         <Avatar user={sound.uploader} size="sm" />
         <span className="truncate text-xs text-slate-400">{sound.uploader.displayName}</span>
-        {room.joined && room.connected && (
-          <span className="ml-auto rounded-full border border-cyan-300/20 bg-cyan-400/5 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-cyan-200">
-            Room
-          </span>
-        )}
       </div>
 
       {renaming && (

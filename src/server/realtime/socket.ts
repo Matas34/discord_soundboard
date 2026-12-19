@@ -1,20 +1,19 @@
-import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { AppConfig } from '../config';
 import type { AppDatabase } from '../db/client';
-import { sounds, users } from '../db/schema';
-import { toUserSummary } from '../dto';
+import { sounds } from '../db/schema';
 import { parseSessionCookie, getAuthContext } from '../auth/session';
 import type { AppSocketServer } from '../services/realtime';
 import type { TokenBucketLimiter } from '../services/token-bucket';
-import { ROOM_NAME } from '../../shared/constants';
-import type { RoomManager } from './room';
+import type { BotService } from '../bot/service';
+import type { SoundPlayResult } from '../../shared/realtime';
 
 export interface RealtimeDeps {
   config: AppConfig;
   db: AppDatabase;
-  room: RoomManager;
+  bot: BotService;
   playLimiter: TokenBucketLimiter;
 }
 
@@ -24,7 +23,7 @@ const playPayloadSchema = z.object({
 });
 
 export function setupRealtime(io: AppSocketServer, deps: RealtimeDeps): void {
-  const { config, db, room, playLimiter } = deps;
+  const { config, db, bot, playLimiter } = deps;
 
   io.use((socket, next) => {
     const origin = socket.handshake.headers.origin;
@@ -41,46 +40,20 @@ export function setupRealtime(io: AppSocketServer, deps: RealtimeDeps): void {
     }
 
     socket.data.auth = auth;
-    socket.data.joinedRoom = false;
-    room.add(socket.id, toUserSummary(auth.user));
     next();
   });
 
-  const broadcastState = (): void => {
-    io.to(ROOM_NAME).emit('room:state', {
-      participants: room.getParticipants(),
-    });
-  };
-
   io.on('connection', (socket) => {
-    socket.on('room:join', async () => {
-      if (!room.isJoined(socket.id)) {
-        room.setJoined(socket.id, true);
-        await socket.join(ROOM_NAME);
-      }
-      socket.emit('room:state', { participants: room.getParticipants() });
-      broadcastState();
-    });
-
-    socket.on('room:leave', async () => {
-      room.setJoined(socket.id, false);
-      await socket.leave(ROOM_NAME);
-      broadcastState();
-      socket.emit('room:state', { participants: [] });
-    });
-
-    socket.on('sound:play', (rawPayload) => {
-      if (!room.isJoined(socket.id)) {
-        socket.emit('sound:error', {
-          code: 'NOT_IN_ROOM',
-          message: 'Join the room before playing sounds for everyone.',
-        });
-        return;
-      }
+    socket.on('sound:play', async (rawPayload, callback) => {
+      const reply =
+        typeof callback === 'function'
+          ? callback
+          : (_result: SoundPlayResult): void => undefined;
 
       const parsed = playPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
-        socket.emit('sound:error', {
+        reply({
+          ok: false,
           code: 'INVALID_PAYLOAD',
           message: 'Invalid sound request.',
         });
@@ -89,7 +62,8 @@ export function setupRealtime(io: AppSocketServer, deps: RealtimeDeps): void {
 
       const auth = socket.data.auth;
       if (!playLimiter.take(auth.user.id)) {
-        socket.emit('sound:error', {
+        reply({
+          ok: false,
           code: 'RATE_LIMITED',
           message: 'Slow down a little.',
         });
@@ -97,39 +71,90 @@ export function setupRealtime(io: AppSocketServer, deps: RealtimeDeps): void {
       }
 
       const row = db
-        .select({ sound: sounds, uploader: users })
+        .select()
         .from(sounds)
-        .innerJoin(users, eq(sounds.createdBy, users.id))
         .where(eq(sounds.id, parsed.data.soundId))
         .get();
 
       if (!row) {
-        socket.emit('sound:error', {
+        reply({
+          ok: false,
           code: 'NOT_FOUND',
           message: 'That sound no longer exists.',
         });
         return;
       }
 
-      db.update(sounds)
-        .set({ playCount: sql`${sounds.playCount} + 1` })
-        .where(eq(sounds.id, row.sound.id))
-        .run();
+      // The Discord bot is used when it is configured and ready and the user
+      // is currently in a voice channel in the allowed guild. Otherwise the
+      // browser plays the sound locally.
+      if (!bot.enabled) {
+        incrementPlayCount(db, row.id);
+        reply({ ok: true, mode: 'local' });
+        return;
+      }
 
-      const playedBy = toUserSummary(auth.user);
-      io.to(ROOM_NAME).emit('sound:play', {
-        eventId: randomUUID(),
-        soundId: row.sound.id,
-        soundName: row.sound.name,
-        durationMs: row.sound.durationMs,
-        playedBy,
-        playedAt: Date.now(),
-      });
+      if (!bot.isReady()) {
+        incrementPlayCount(db, row.id);
+        reply({
+          ok: true,
+          mode: 'local',
+          warning: 'Discord bot is not connected right now — playing locally.',
+        });
+        return;
+      }
+
+      const voiceChannel = bot.getUserVoiceChannel(auth.user.id);
+      if (!voiceChannel) {
+        incrementPlayCount(db, row.id);
+        reply({ ok: true, mode: 'local' });
+        return;
+      }
+
+      const filePath = path.join(
+        config.soundsDir,
+        path.basename(row.fileName),
+      );
+
+      try {
+        const result = await bot.playSound({
+          userId: auth.user.id,
+          soundId: row.id,
+          filePath,
+        });
+
+        if (!result.ok) {
+          reply(result);
+          return;
+        }
+
+        incrementPlayCount(db, row.id);
+        reply({ ok: true, mode: 'discord' });
+      } catch (error) {
+        console.error('Discord playback failed:', error);
+        reply({
+          ok: false,
+          code: 'SOUND_PLAY_FAILED',
+          message: 'Could not play the sound in Discord.',
+        });
+      }
     });
 
-    socket.on('disconnect', () => {
-      const wasJoined = room.remove(socket.id);
-      if (wasJoined) broadcastState();
+    socket.on('sound:stop-all', () => {
+      const auth = socket.data.auth;
+      if (!bot.enabled || !bot.isReady()) return;
+      const status = bot.getStatus();
+      const userChannel = bot.getUserVoiceChannel(auth.user.id);
+      if (status.channelId && userChannel?.id === status.channelId) {
+        bot.stopAll();
+      }
     });
   });
+}
+
+function incrementPlayCount(db: AppDatabase, soundId: string): void {
+  db.update(sounds)
+    .set({ playCount: sql`${sounds.playCount} + 1` })
+    .where(eq(sounds.id, soundId))
+    .run();
 }
