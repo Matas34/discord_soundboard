@@ -5,7 +5,6 @@ import type { AuthContext } from '../auth/session';
 
 export interface SocketData {
   auth: AuthContext;
-  joinedRoom: boolean;
 }
 
 export type AppSocketServer = Server<

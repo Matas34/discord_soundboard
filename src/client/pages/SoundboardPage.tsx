@@ -1,12 +1,11 @@
 import { useDeferredValue, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Headphones, Inbox, RefreshCw, Search, Users } from 'lucide-react';
+import { Inbox, Search } from 'lucide-react';
 import type { MeResponse, SoundSort } from '../../shared/types';
 import { Header } from '../components/Header';
 import { SoundCard } from '../components/SoundCard';
 import { Spinner } from '../components/Spinner';
 import { UploadDialog } from '../components/UploadDialog';
-import { useRoom } from '../context/RoomContext';
 import { getSounds } from '../lib/api';
 
 interface SoundboardPageProps {
@@ -14,7 +13,6 @@ interface SoundboardPageProps {
 }
 
 export function SoundboardPage({ me }: SoundboardPageProps) {
-  const room = useRoom();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -35,44 +33,6 @@ export function SoundboardPage({ me }: SoundboardPageProps) {
       <Header me={me} onUpload={() => setUploadOpen(true)} />
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-        <section
-          className={`mb-6 flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-3 text-sm ${
-            room.joined
-              ? 'border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100'
-              : 'border-white/10 bg-white/[0.03] text-slate-300'
-          }`}
-        >
-          {room.joined && room.connected ? (
-            <>
-              <Users className="h-4 w-4 text-emerald-300" />
-              <span className="font-medium">
-                {room.participants.length === 1
-                  ? 'Listening alone'
-                  : `${room.participants.length} people listening`}
-              </span>
-              <span className="text-xs text-emerald-200/70">
-                Play buttons broadcast to everyone in the room.
-              </span>
-            </>
-          ) : room.joined ? (
-            <>
-              <RefreshCw className="h-4 w-4 animate-spin text-amber-300" />
-              <span className="font-medium text-amber-200">Reconnecting to the room…</span>
-              <span className="text-xs text-amber-200/70">
-                Play buttons fall back to local playback until reconnected.
-              </span>
-            </>
-          ) : (
-            <>
-              <Headphones className="h-4 w-4 text-slate-400" />
-              <span className="font-medium">Local mode</span>
-              <span className="text-xs text-slate-400">
-                Sounds play only in this browser. Join the room to listen together.
-              </span>
-            </>
-          )}
-        </section>
-
         <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />

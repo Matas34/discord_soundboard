@@ -1,22 +1,13 @@
-import type { SoundDto, UserSummary } from './types';
-
-export interface RoomStateEvent {
-  participants: UserSummary[];
-}
+import type { SoundDto } from './types';
 
 export interface SoundPlayPayload {
   soundId: string;
   clientEventId: string;
 }
 
-export interface SoundPlayedEvent {
-  eventId: string;
-  soundId: string;
-  soundName: string;
-  durationMs: number;
-  playedBy: UserSummary;
-  playedAt: number;
-}
+export type SoundPlayResult =
+  | { ok: true; mode: 'local' | 'discord'; warning?: string }
+  | { ok: false; code: string; message: string };
 
 export interface SoundCreatedEvent {
   sound: SoundDto;
@@ -36,8 +27,6 @@ export interface RealtimeErrorEvent {
 }
 
 export interface ServerToClientEvents {
-  'room:state': (event: RoomStateEvent) => void;
-  'sound:play': (event: SoundPlayedEvent) => void;
   'sound:created': (event: SoundCreatedEvent) => void;
   'sound:updated': (event: SoundUpdatedEvent) => void;
   'sound:deleted': (event: SoundDeletedEvent) => void;
@@ -45,7 +34,8 @@ export interface ServerToClientEvents {
 }
 
 export interface ClientToServerEvents {
-  'room:join': () => void;
-  'room:leave': () => void;
-  'sound:play': (payload: SoundPlayPayload) => void;
+  'sound:play': (
+    payload: SoundPlayPayload,
+    callback: (result: SoundPlayResult) => void,
+  ) => void;
 }

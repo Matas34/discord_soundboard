@@ -14,8 +14,8 @@ import { toast } from 'sonner';
 import type {
   ClientToServerEvents,
   ServerToClientEvents,
+  SoundPlayResult,
 } from '../../shared/realtime';
-import type { UserSummary } from '../../shared/types';
 import { useAuth } from '../hooks/useAuth';
 import { audioEngine } from '../lib/audio';
 import {
@@ -28,31 +28,80 @@ import {
 
 type AppSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
-interface RoomContextValue {
+interface PlaybackContextValue {
   socket: AppSocket | null;
   connected: boolean;
-  joined: boolean;
-  participants: UserSummary[];
   volume: number;
   muted: boolean;
-  joinRoom: () => void;
-  leaveRoom: () => void;
-  playSound: (soundId: string) => Promise<'room' | 'local'>;
+  playSound: (soundId: string) => Promise<'local' | 'discord'>;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
-  stopAll: () => void;
 }
 
-const RoomContext = createContext<RoomContextValue | null>(null);
+const PlaybackContext = createContext<PlaybackContextValue | null>(null);
 
-export function RoomProvider({ children }: { children: ReactNode }) {
+async function playLocal(soundId: string): Promise<'local'> {
+  try {
+    await audioEngine.play(soundId);
+  } catch {
+    throw new Error(
+      'Could not play the sound. Check your browser audio permissions.',
+    );
+  }
+  return 'local';
+}
+
+function requestPlay(
+  socket: AppSocket,
+  soundId: string,
+): Promise<SoundPlayResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: SoundPlayResult): void => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      socket.off('disconnect', onDisconnect);
+      resolve(result);
+    };
+    const onDisconnect = (): void => {
+      finish({
+        ok: true,
+        mode: 'local',
+        warning: 'Connection lost — playing locally.',
+      });
+    };
+    const timer = window.setTimeout(() => {
+      finish({
+        ok: false,
+        code: 'TIMEOUT',
+        message: 'The server did not respond. Try again.',
+      });
+    }, 15_000);
+
+    socket.once('disconnect', onDisconnect);
+    try {
+      socket.emit(
+        'sound:play',
+        { soundId, clientEventId: crypto.randomUUID() },
+        (result) => finish(result),
+      );
+    } catch {
+      finish({
+        ok: false,
+        code: 'REQUEST_FAILED',
+        message: 'Could not reach the server.',
+      });
+    }
+  });
+}
+
+export function PlaybackProvider({ children }: { children: ReactNode }) {
   const auth = useAuth();
   const queryClient = useQueryClient();
   const userId = auth.data?.user.id;
   const [socket, setSocket] = useState<AppSocket | null>(null);
   const [connected, setConnected] = useState(false);
-  const [joined, setJoined] = useState(false);
-  const [participants, setParticipants] = useState<UserSummary[]>([]);
   const [initialPreferences] = useState(() => loadAudioPreferences());
   const [volume, setVolumeState] = useState(initialPreferences.volume);
   const [muted, setMuted] = useState(initialPreferences.muted);
@@ -85,7 +134,6 @@ export function RoomProvider({ children }: { children: ReactNode }) {
 
     nextSocket.on('disconnect', () => {
       setConnected(false);
-      setParticipants([]);
     });
 
     nextSocket.on('connect_error', (error) => {
@@ -93,20 +141,6 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       if (error.message === 'unauthorized') {
         void queryClient.invalidateQueries({ queryKey: ['me'] });
       }
-    });
-
-    nextSocket.on('room:state', (event) => {
-      setParticipants(event.participants);
-    });
-
-    nextSocket.on('sound:play', (event) => {
-      void audioEngine.play(event.soundId).catch(() => {
-        toast.error('Audio was blocked by the browser. Click Join room again.');
-      });
-      toast(`${event.playedBy.displayName} played ${event.soundName}`, {
-        id: `play-${event.eventId}`,
-        duration: 1800,
-      });
     });
 
     nextSocket.on('sound:created', () => {
@@ -132,48 +166,29 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       socketRef.current = null;
       setSocket(null);
       setConnected(false);
-      setParticipants([]);
     };
   }, [queryClient, userId]);
 
-  useEffect(() => {
-    if (!socket || !connected) return;
-    socket.emit(joined ? 'room:join' : 'room:leave');
-  }, [connected, joined, socket]);
-
-  const joinRoom = useCallback(() => {
-    void audioEngine.unlock();
-    setJoined(true);
-    if (socketRef.current && !socketRef.current.connected) {
-      socketRef.current.connect();
-    }
-  }, []);
-
-  const leaveRoom = useCallback(() => {
-    setJoined(false);
-    setParticipants([]);
-    audioEngine.stopAll();
-    if (socketRef.current?.connected) socketRef.current.emit('room:leave');
-  }, []);
-
   const playSound = useCallback(
-    async (soundId: string): Promise<'room' | 'local'> => {
-      if (joined && socketRef.current?.connected) {
-        socketRef.current.emit('sound:play', {
-          soundId,
-          clientEventId: crypto.randomUUID(),
-        });
-        return 'room';
+    async (soundId: string): Promise<'local' | 'discord'> => {
+      const activeSocket = socketRef.current;
+      if (!activeSocket?.connected) {
+        return playLocal(soundId);
       }
 
-      if (joined) {
-        toast.warning('Room connection lost — playing locally.');
+      const result = await requestPlay(activeSocket, soundId);
+      if (!result.ok) {
+        throw new Error(result.message);
       }
-
-      await audioEngine.play(soundId);
-      return 'local';
+      if (result.warning) {
+        toast.warning(result.warning);
+      }
+      if (result.mode === 'local') {
+        return playLocal(soundId);
+      }
+      return 'discord';
     },
-    [joined],
+    [],
   );
 
   const setVolume = useCallback((nextVolume: number) => {
@@ -190,46 +205,36 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     setMuted((current) => !current);
   }, [volume]);
 
-  const stopAll = useCallback(() => {
-    audioEngine.stopAll();
-  }, []);
-
-  const value = useMemo<RoomContextValue>(
+  const value = useMemo<PlaybackContextValue>(
     () => ({
       socket,
       connected,
-      joined,
-      participants,
       volume,
       muted,
-      joinRoom,
-      leaveRoom,
       playSound,
       setVolume,
       toggleMute,
-      stopAll,
     }),
     [
       socket,
       connected,
-      joined,
-      participants,
       volume,
       muted,
-      joinRoom,
-      leaveRoom,
       playSound,
       setVolume,
       toggleMute,
-      stopAll,
     ],
   );
 
-  return <RoomContext.Provider value={value}>{children}</RoomContext.Provider>;
+  return (
+    <PlaybackContext.Provider value={value}>
+      {children}
+    </PlaybackContext.Provider>
+  );
 }
 
-export function useRoom(): RoomContextValue {
-  const context = useContext(RoomContext);
-  if (!context) throw new Error('useRoom must be used inside RoomProvider');
+export function usePlayback(): PlaybackContextValue {
+  const context = useContext(PlaybackContext);
+  if (!context) throw new Error('usePlayback must be used inside PlaybackProvider');
   return context;
 }

@@ -1,8 +1,9 @@
 # Soundboard
 
 A private web soundboard for a Discord friend group. Members log in with
-Discord, share one global sound library, and play sounds locally or broadcast
-them to a shared listening room.
+Discord, share one global sound library, and play sounds automatically through
+the Discord bot when they are in a voice channel, or locally in their browser
+otherwise.
 
 ## Features
 
@@ -10,9 +11,10 @@ them to a shared listening room.
 - Global library; uploads are stripped of video and normalized to MP3
 - After upload, a waveform clipping screen lets you preview and keep only the wanted part
 - Limits: 10 minutes and 100 MB per upload, 45 seconds per saved clip
-- One play button: local playback when not in the room, broadcast when joined
-- Same sound restarts; different sounds overlap
-- Shared perceptual volume curve with a persistent mute button
+- One play button: plays through the Discord bot when you are in a voice channel, otherwise locally in your browser
+- Simultaneous Discord playback: the bot mixes different sounds from multiple users; replaying the same sound restarts it
+- Single bot voice channel at a time; the bot leaves once its channel is empty for the grace period or it is disconnected/kicked
+- Local playback volume and mute (Discord output is controlled by each user's Discord volume)
 - Owners manage their sounds; admins can manage any sound
 - Admin backup export/import
 
@@ -20,24 +22,31 @@ them to a shared listening room.
 
 ```text
 Browser
-  │  https://<machine>.<tailnet>.ts.net
+  │  HTTPS / Socket.IO (session cookie)
   ▼
 Tailscale Funnel (HTTPS)
   │  proxies to 127.0.0.1:3000
   ▼
 Docker container
-  ├─ Fastify API + Socket.IO room
+  ├─ Fastify API + Socket.IO
+  ├─ Discord bot (discord.js + @discordjs/voice)
   ├─ built React client
   └─ /data  ──bind mount──▶  ./data
 ```
 
 - **Client:** React, Vite, Tailwind CSS.
 - **Server:** Fastify, Socket.IO, Drizzle ORM, SQLite.
+- **Discord bot:** runs inside the same Node process. On play, if the user is
+  in a voice channel in `ALLOWED_GUILD_ID`, the bot joins lazily, decodes active
+  sounds to 48 kHz stereo PCM with `ffmpeg`, mixes them into one stream, and
+  sends it to Discord as Opus. Users not in a voice channel play locally in
+  their browser. No database schema changes are needed.
 - **Media:** `ffmpeg` converts uploads to 48 kHz stereo MP3 at 160 kbps.
 - **Hosting:** one Docker container on `127.0.0.1:3000`; Tailscale Funnel
   provides the public HTTPS URL without opening router ports.
-- **State:** room presence is in memory and resets on container restart.
-  SQLite and sounds persist in `./data`:
+- **State:** the bot's Discord connection, claimed voice channel, and active
+  mixer are in memory and reset on container restart. SQLite and sounds persist
+  in `./data`:
 
 ```text
 data/
@@ -60,7 +69,28 @@ and open **OAuth2**. Add redirect URIs:
 Copy the Client ID and Client Secret. The app requests `identify` and
 `guilds.members.read`, and only allows members of `ALLOWED_GUILD_ID`.
 
-### 2. Production environment
+### 2. Discord bot
+
+Reuse the same application for the bot (no second Discord application is
+needed):
+
+1. Open the **Bot** tab, add a bot user if needed, and reset/copy the bot token.
+2. Invite the bot to your Discord server with **View Channels**, **Connect**,
+   and **Speak** permissions:
+
+   ```text
+   https://discord.com/oauth2/authorize?client_id=<DISCORD_CLIENT_ID>&scope=bot&permissions=3146752
+   ```
+
+3. Make sure the bot is a member of the server configured as
+   `ALLOWED_GUILD_ID`. Only the non-privileged **Guilds** and **Guild Voice
+   States** gateway intents are requested.
+
+If `DISCORD_BOT_TOKEN` is left empty, the bot is disabled and sounds only play
+locally in the browser. If the bot is configured but not ready, clicks fall
+back to local browser playback with a warning.
+
+### 3. Production environment
 
 ```bash
 cp .env.example .env
@@ -74,8 +104,20 @@ PUBLIC_ORIGIN=https://<machine>.<tailnet>.ts.net
 DISCORD_CLIENT_ID=...
 DISCORD_CLIENT_SECRET=...
 DISCORD_REDIRECT_URI=https://<machine>.<tailnet>.ts.net/api/auth/callback
+DISCORD_BOT_TOKEN=...
 APP_SECRET=...
 ```
+
+Optional bot settings (defaults shown):
+
+```env
+DISCORD_BOT_MAX_VOICES=16
+DISCORD_BOT_EMPTY_CHANNEL_GRACE_SECONDS=10
+```
+
+- `DISCORD_BOT_MAX_VOICES` caps how many sounds the bot mixes simultaneously.
+- `DISCORD_BOT_EMPTY_CHANNEL_GRACE_SECONDS` is how long the bot waits after the
+  last human leaves its voice channel before leaving.
 
 No trailing slash on URLs. `ALLOWED_GUILD_ID`, `ADMIN_DISCORD_IDS`, upload
 limits (`MAX_UPLOAD_BYTES`, `MAX_SOURCE_DURATION_SECONDS`,
@@ -83,7 +125,7 @@ limits (`MAX_UPLOAD_BYTES`, `MAX_SOURCE_DURATION_SECONDS`,
 are prefilled in `.env.example`. `.env` is gitignored and excluded from the
 Docker image.
 
-### 3. Tailscale Funnel
+### 4. Tailscale Funnel
 
 1. Install Tailscale and log in to your personal tailnet.
 2. In the admin console, enable **MagicDNS**, **HTTPS Certificates**, and
@@ -101,7 +143,7 @@ Docker image.
 The start script enables Funnel automatically. The first time, Tailscale may
 ask you to approve Funnel in the browser.
 
-### 4. Data directory
+### 5. Data directory
 
 The start script creates `data/{sounds,tmp,backups}` automatically. The
 container runs as the non-root `node` user with UID/GID `1000`. Bind mounts keep
@@ -158,13 +200,19 @@ docker compose down                 # stop and remove the container (data stays 
 
 ```bash
 cp .env.development.example .env.development
-# Fill in DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, and APP_SECRET
+# Fill in DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, and APP_SECRET.
+# Optionally set DISCORD_BOT_TOKEN to test Discord voice playback.
 npm install
 npm run dev
 ```
 
 Open <http://localhost:3000>. Vite on port 3000 proxies `/api` and `/socket.io`
 to Fastify on port 3001.
+
+`ffmpeg` must be installed locally for uploads and Discord audio decoding.
+Discord bot playback also requires outbound network access to Discord's
+Gateway (WSS), REST API (HTTPS), and voice servers (UDP + WSS). The Docker
+image already includes `ffmpeg` and uses the same environment variables.
 
 Do not run `npm run dev` while the production container is using the same
 `./data` directory.
@@ -188,6 +236,19 @@ manually, stop the app, replace the contents of `data/`, and start it again.
 - Uploads are streamed to disk, size/duration limited, and transcoded with
   `ffmpeg` inside the container. They stay as temporary drafts until a clip is
   confirmed, then the selected range is cut and added to the library.
+- Playback routing is automatic. If the clicker is in a voice channel in the
+  allowed guild, the sound goes to the bot; otherwise it plays in the browser.
+- A single bot can only be connected to one voice channel per server. While it
+  is in one channel, plays from other channels are rejected with the bot's
+  current channel name. Once the channel is empty for the grace period (or the
+  bot is kicked/disconnected), another channel can claim it. The bot leaves
+  after the last human leaves, not after the sound finishes.
+- Replaying the same sound restarts it from the beginning; different sounds
+  from multiple users overlap and are mixed simultaneously. Deleting a sound
+  stops it if it is currently playing through the bot.
+- The web volume slider and mute button affect local browser playback only.
+  Discord output volume is controlled per user in Discord; mute the bot there
+  if you do not want to hear it.
 - If Funnel returns `502`, check `docker compose ps`, local `/health`, and
   `tailscale funnel status`.
 - If Tailscale says `access denied`, run

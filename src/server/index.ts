@@ -6,11 +6,11 @@ import { createDb } from './db/client';
 import { runMigrations } from './db/migrations';
 import { cleanupExpiredSessions } from './auth/session';
 import { createApp } from './app';
-import { RoomManager } from './realtime/room';
 import { setupRealtime } from './realtime/socket';
 import { RealtimeService, type AppSocketServer, type SocketData } from './services/realtime';
 import { DataLock } from './services/data-lock';
 import { TokenBucketLimiter } from './services/token-bucket';
+import { createBotService } from './bot/service';
 import type { ClientToServerEvents, ServerToClientEvents } from '../shared/realtime';
 
 async function cleanupOldTempFiles(tmpDir: string): Promise<void> {
@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   await cleanupOldTempFiles(config.tmpDir);
 
   const realtime = new RealtimeService();
-  const room = new RoomManager();
+  const bot = createBotService(config);
   const dataLock = new DataLock();
   const uploadLimiter = new TokenBucketLimiter(
     config.uploadRateLimitPerHour,
@@ -65,7 +65,7 @@ async function main(): Promise<void> {
     db,
     sqlite,
     realtime,
-    room,
+    bot,
     dataLock,
     uploadLimiter,
   });
@@ -90,8 +90,9 @@ async function main(): Promise<void> {
     },
   }) as AppSocketServer;
 
-  setupRealtime(io, { config, db, room, playLimiter });
+  setupRealtime(io, { config, db, bot, playLimiter });
   realtime.attach(io);
+  bot.start(app.log);
 
   const host = config.isProduction ? '0.0.0.0' : '127.0.0.1';
   await app.listen({ host, port: config.port });
@@ -103,6 +104,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     app.log.info({ signal }, 'Shutting down');
     io.close();
+    bot.destroy();
     await app.close().catch(() => undefined);
     sqlite.close();
     process.exit(0);

@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
-import { RoomProvider } from './context/RoomContext';
+import { PlaybackProvider } from './context/PlaybackContext';
 import { useAuth } from './hooks/useAuth';
 import { Spinner } from './components/Spinner';
 import { AdminPage } from './pages/AdminPage';
@@ -42,12 +42,12 @@ export function App() {
   }
 
   return (
-    <RoomProvider>
+    <PlaybackProvider>
       <Routes>
         <Route path="/" element={<SoundboardPage me={auth.data} />} />
         <Route path="/admin" element={<AdminPage me={auth.data} />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    </RoomProvider>
+    </PlaybackProvider>
   );
 }

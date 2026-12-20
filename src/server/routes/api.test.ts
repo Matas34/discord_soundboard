@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { createApp } from '../app';
 import { createSession } from '../auth/session';
 import type { DbHandle } from '../db/client';
-import { RoomManager } from '../realtime/room';
+import { DisabledBotService } from '../bot/service';
 import { DataLock } from '../services/data-lock';
 import { RealtimeService } from '../services/realtime';
 import { TokenBucketLimiter } from '../services/token-bucket';
@@ -56,7 +56,7 @@ async function setup(): Promise<{
     db: dbHandle.db,
     sqlite: dbHandle.sqlite,
     realtime: new RealtimeService(),
-    room: new RoomManager(),
+    bot: new DisabledBotService(),
     dataLock: new DataLock(),
     uploadLimiter: new TokenBucketLimiter(10, 10 / 3600),
   });
