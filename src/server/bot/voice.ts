@@ -152,10 +152,6 @@ export class BotVoiceManager {
     this.mixer.removeVoice(soundId);
   }
 
-  stopAll(): void {
-    this.stopAudio();
-  }
-
   /**
    * Called by the Discord client when voice-state changes happen. If the bot's
    * claimed channel currently has no human listeners, schedule a graceful

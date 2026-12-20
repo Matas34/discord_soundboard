@@ -3,7 +3,6 @@ import {
   LogOut,
   Radio,
   Shield,
-  Square,
   Upload,
   Volume2,
   VolumeX,
@@ -45,16 +44,6 @@ export function Header({ me, onUpload }: HeaderProps) {
         </Link>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={playback.stopAll}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 px-3 text-xs font-medium text-slate-300 transition hover:border-white/20 hover:bg-white/5 hover:text-white"
-            title="Stop all sounds (local and Discord)"
-          >
-            <Square className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Stop all</span>
-          </button>
-
           <div
             className="hidden items-center gap-2 rounded-xl border border-white/10 px-3 py-1.5 md:flex"
             title="Local browser playback volume (Discord output uses your Discord volume)"

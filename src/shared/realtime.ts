@@ -38,5 +38,4 @@ export interface ClientToServerEvents {
     payload: SoundPlayPayload,
     callback: (result: SoundPlayResult) => void,
   ) => void;
-  'sound:stop-all': () => void;
 }

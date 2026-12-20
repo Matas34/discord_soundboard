@@ -247,8 +247,8 @@ manually, stop the app, replace the contents of `data/`, and start it again.
   from multiple users overlap and are mixed simultaneously. Deleting a sound
   stops it if it is currently playing through the bot.
 - The web volume slider and mute button affect local browser playback only.
-  Discord output volume is controlled per user in Discord. **Stop all** stops
-  local audio and, if you are in the bot's channel, the bot's active sounds.
+  Discord output volume is controlled per user in Discord; mute the bot there
+  if you do not want to hear it.
 - If Funnel returns `502`, check `docker compose ps`, local `/health`, and
   `tailscale funnel status`.
 - If Tailscale says `access denied`, run

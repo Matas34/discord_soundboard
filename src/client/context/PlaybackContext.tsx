@@ -36,7 +36,6 @@ interface PlaybackContextValue {
   playSound: (soundId: string) => Promise<'local' | 'discord'>;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
-  stopAll: () => void;
 }
 
 const PlaybackContext = createContext<PlaybackContextValue | null>(null);
@@ -206,13 +205,6 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     setMuted((current) => !current);
   }, [volume]);
 
-  const stopAll = useCallback(() => {
-    audioEngine.stopAll();
-    if (socketRef.current?.connected) {
-      socketRef.current.emit('sound:stop-all');
-    }
-  }, []);
-
   const value = useMemo<PlaybackContextValue>(
     () => ({
       socket,
@@ -222,7 +214,6 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       playSound,
       setVolume,
       toggleMute,
-      stopAll,
     }),
     [
       socket,
@@ -232,7 +223,6 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       playSound,
       setVolume,
       toggleMute,
-      stopAll,
     ],
   );
 

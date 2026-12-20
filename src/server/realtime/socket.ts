@@ -139,16 +139,6 @@ export function setupRealtime(io: AppSocketServer, deps: RealtimeDeps): void {
         });
       }
     });
-
-    socket.on('sound:stop-all', () => {
-      const auth = socket.data.auth;
-      if (!bot.enabled || !bot.isReady()) return;
-      const status = bot.getStatus();
-      const userChannel = bot.getUserVoiceChannel(auth.user.id);
-      if (status.channelId && userChannel?.id === status.channelId) {
-        bot.stopAll();
-      }
-    });
   });
 }
 

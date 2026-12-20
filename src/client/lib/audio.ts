@@ -45,16 +45,6 @@ class AudioEngine {
       throw error;
     }
   }
-
-  stopAll(): void {
-    for (const audio of this.active.values()) {
-      audio.pause();
-      audio.currentTime = 0;
-      audio.removeAttribute('src');
-      audio.load();
-    }
-    this.active.clear();
-  }
 }
 
 export const audioEngine = new AudioEngine();

@@ -45,7 +45,6 @@ class FakeBot implements BotService {
   result: BotPlayResult = { ok: true };
   played: BotPlayInput[] = [];
   stoppedSounds: string[] = [];
-  stopAllCount = 0;
 
   start(): void {}
   isReady(): boolean {
@@ -69,9 +68,6 @@ class FakeBot implements BotService {
   }
   stopSound(soundId: string): void {
     this.stoppedSounds.push(soundId);
-  }
-  stopAll(): void {
-    this.stopAllCount += 1;
   }
   destroy(): void {}
 }
@@ -263,22 +259,5 @@ describe('sound:play routing', () => {
     const missing = await play(client, randomUUID());
     expect(missing).toMatchObject({ ok: false, code: 'NOT_FOUND' });
     expect(playCount(ctx, ctx.soundId)).toBe(0);
-  });
-
-  it('stops bot audio only when the user is in the bot channel', async () => {
-    const ctx = await setup();
-    ctx.bot.channelId = 'voice-1';
-    ctx.bot.channelName = 'music';
-    ctx.bot.users.set(TEST_USER_ID, { id: 'voice-1', name: 'music' });
-    client = await connect(ctx);
-
-    client.emit('sound:stop-all');
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(ctx.bot.stopAllCount).toBe(1);
-
-    ctx.bot.users.set(TEST_USER_ID, { id: 'voice-2', name: 'other' });
-    client.emit('sound:stop-all');
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(ctx.bot.stopAllCount).toBe(1);
   });
 });

@@ -17,7 +17,6 @@ export interface BotService {
   getUserVoiceChannel(userId: string): UserVoiceChannel | null;
   playSound(input: BotPlayInput): Promise<BotPlayResult>;
   stopSound(soundId: string): void;
-  stopAll(): void;
   destroy(): void;
 }
 
@@ -55,7 +54,6 @@ export class DisabledBotService implements BotService {
   }
 
   stopSound(_soundId: string): void {}
-  stopAll(): void {}
   destroy(): void {}
 }
 
@@ -183,10 +181,6 @@ export class DiscordBotService implements BotService {
 
   stopSound(soundId: string): void {
     this.voice.stopSound(soundId);
-  }
-
-  stopAll(): void {
-    this.voice.stopAll();
   }
 
   destroy(): void {
