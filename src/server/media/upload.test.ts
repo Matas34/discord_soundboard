@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeSoundName, validateClipRange, validateSoundName } from './upload';
+import {
+  normalizeSoundName,
+  validateClipRange,
+  validateClipSegments,
+  validateSoundName,
+} from './upload';
 import { AppError } from '../http/errors';
 
 describe('sound naming', () => {
@@ -50,5 +55,47 @@ describe('clip range validation', () => {
       startSeconds: 0,
       endSeconds: 0.05,
     });
+  });
+});
+
+describe('clip segment validation', () => {
+  it('accepts sorted non-overlapping segments within the limits', () => {
+    expect(
+      validateClipSegments(
+        [
+          { startSeconds: 20, endSeconds: 30 },
+          { startSeconds: 2, endSeconds: 10 },
+        ],
+        120,
+        45,
+      ),
+    ).toEqual([
+      { startSeconds: 2, endSeconds: 10 },
+      { startSeconds: 20, endSeconds: 30 },
+    ]);
+  });
+
+  it('rejects empty, overlapping, or too-long segments', () => {
+    expect(() => validateClipSegments([], 120, 45)).toThrow(AppError);
+    expect(() =>
+      validateClipSegments(
+        [
+          { startSeconds: 0, endSeconds: 10 },
+          { startSeconds: 5, endSeconds: 15 },
+        ],
+        120,
+        45,
+      ),
+    ).toThrow(AppError);
+    expect(() =>
+      validateClipSegments(
+        [
+          { startSeconds: 0, endSeconds: 25 },
+          { startSeconds: 30, endSeconds: 55 },
+        ],
+        120,
+        45,
+      ),
+    ).toThrow(AppError);
   });
 });

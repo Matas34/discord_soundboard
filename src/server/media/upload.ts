@@ -5,8 +5,9 @@ import type { AppConfig } from '../config';
 import type { AppDatabase } from '../db/client';
 import { sounds, type SoundRow } from '../db/schema';
 import { badRequest, unprocessable } from '../http/errors';
+import type { ClipSegment } from '../../shared/types';
 import type { SoundDraft } from './drafts';
-import { clipMp3, probeMedia, transcodeToMp3 } from './ffmpeg';
+import { clipMp3Segments, probeMedia, transcodeToMp3 } from './ffmpeg';
 
 export const ALLOWED_EXTENSIONS = new Set([
   '.mp3',
@@ -132,25 +133,70 @@ export function validateClipRange(
   return { startSeconds: start, endSeconds: end };
 }
 
+export function validateClipSegments(
+  segments: ClipSegment[],
+  sourceDurationSeconds: number,
+  maxDurationSeconds: number,
+): ClipSegment[] {
+  if (!Array.isArray(segments) || segments.length === 0) {
+    throw badRequest('Choose at least one part to keep.', 'INVALID_CLIP');
+  }
+
+  if (segments.length > 50) {
+    throw badRequest('Too many kept sections.', 'INVALID_CLIP');
+  }
+
+  const normalized = segments
+    .map((segment) =>
+      validateClipRange(
+        segment.startSeconds,
+        segment.endSeconds,
+        sourceDurationSeconds,
+        maxDurationSeconds,
+      ),
+    )
+    .sort((a, b) => a.startSeconds - b.startSeconds);
+
+  for (let index = 1; index < normalized.length; index += 1) {
+    const previous = normalized[index - 1]!;
+    const current = normalized[index]!;
+    if (current.startSeconds < previous.endSeconds - 0.001) {
+      throw badRequest('Kept sections cannot overlap.', 'INVALID_CLIP');
+    }
+  }
+
+  const totalSeconds = normalized.reduce(
+    (sum, segment) => sum + (segment.endSeconds - segment.startSeconds),
+    0,
+  );
+  if (totalSeconds > maxDurationSeconds + 0.05) {
+    throw unprocessable(
+      `Clips must be ${maxDurationSeconds} seconds or shorter.`,
+      'TOO_LONG',
+    );
+  }
+
+  return normalized;
+}
+
 export interface FinalizeDraftInput {
   db: AppDatabase;
   config: AppConfig;
   draft: SoundDraft;
   requestedName?: string;
-  startSeconds: number;
-  endSeconds: number;
+  segments: ClipSegment[];
 }
 
 /**
- * Cuts the requested section out of a draft, stores it as a sound, and returns
- * the new library row. The draft itself is removed by the route after success.
+ * Cuts the requested sections out of a draft, joins the kept parts, stores the
+ * result as a sound, and returns the new library row. The draft itself is
+ * removed by the route after success.
  */
 export async function finalizeDraft(input: FinalizeDraftInput): Promise<SoundRow> {
-  const { db, config, draft, requestedName, startSeconds, endSeconds } = input;
+  const { db, config, draft, requestedName, segments } = input;
   const probe = await probeMedia(draft.filePath);
-  const range = validateClipRange(
-    startSeconds,
-    endSeconds,
+  const validatedSegments = validateClipSegments(
+    segments,
     probe.durationSeconds,
     config.maxOutputDurationSeconds,
   );
@@ -160,12 +206,7 @@ export async function finalizeDraft(input: FinalizeDraftInput): Promise<SoundRow
   const finalPath = path.join(config.soundsDir, `${soundId}.mp3`);
 
   try {
-    await clipMp3(
-      draft.filePath,
-      tempOutput,
-      range.startSeconds,
-      range.endSeconds - range.startSeconds,
-    );
+    await clipMp3Segments(draft.filePath, tempOutput, validatedSegments);
 
     const outputProbe = await probeMedia(tempOutput);
 

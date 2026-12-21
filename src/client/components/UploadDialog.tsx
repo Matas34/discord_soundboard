@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { FileAudio, Loader2, UploadCloud, X } from 'lucide-react';
 import { toast } from 'sonner';
-import type { SoundDraftDto, SoundDto } from '../../shared/types';
+import type { ClipSegment, SoundDraftDto, SoundDto } from '../../shared/types';
 import { deleteDraft, finalizeDraft, uploadDraft } from '../lib/api';
 import { ClipEditor } from './ClipEditor';
 
@@ -150,7 +150,7 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
 
   const submitClip = async (
     finalName: string,
-    range: { startSeconds: number; endSeconds: number },
+    segments: ClipSegment[],
   ): Promise<void> => {
     if (!draft || phase === 'saving') return;
 
@@ -160,7 +160,7 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
     try {
       const { sound } = await finalizeDraft(draft.id, {
         name: finalName,
-        ...range,
+        segments,
         tagIds,
       });
       setDraft(null);
@@ -193,8 +193,8 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
             </h2>
             <p className="mt-1 text-xs text-slate-400">
               {draft
-                ? 'Choose the part to keep. The clip can be previewed before it is added.'
-                : 'Up to 100 MB. Audio is converted to MP3, then you can clip it before saving.'}
+                ? 'Trim the sound and cut out unwanted sections. The result can be previewed before it is added.'
+                : 'Up to 100 MB. Audio is converted to MP3, then you can trim and cut it before saving.'}
             </p>
           </div>
           <button
@@ -218,7 +218,7 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
             busy={phase === 'saving'}
             error={error}
             onCancel={handleClose}
-            onConfirm={(finalName, range) => void submitClip(finalName, range)}
+            onConfirm={(finalName, segments) => void submitClip(finalName, segments)}
           />
         ) : (
           <>

@@ -53,10 +53,14 @@ const patchSoundBodySchema = z.object({
   tagIds: z.array(z.string()).max(50).optional(),
 });
 
-const finalizeDraftBodySchema = z.object({
-  name: z.string().max(100).optional(),
+const clipSegmentSchema = z.object({
   startSeconds: z.number().finite(),
   endSeconds: z.number().finite(),
+});
+
+const finalizeDraftBodySchema = z.object({
+  name: z.string().max(100).optional(),
+  segments: z.array(clipSegmentSchema).min(1).max(50),
   tagIds: z.array(z.string()).max(50).optional(),
 });
 
@@ -337,8 +341,7 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
         config,
         draft,
         requestedName: body.name,
-        startSeconds: body.startSeconds,
-        endSeconds: body.endSeconds,
+        segments: body.segments,
       });
 
       if (tagIds.length > 0) setSoundTags(db, row.id, tagIds);

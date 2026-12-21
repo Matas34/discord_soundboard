@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AppError, unprocessable } from '../http/errors';
+import type { ClipSegment } from '../../shared/types';
 
 const execFileAsync = promisify(execFile);
 
@@ -166,16 +167,22 @@ export function transcodeToMp3(
 }
 
 /**
- * Cuts a section out of an already-normalized MP3. Re-encoding keeps the cut
- * frame-accurate; no extra loudness pass is applied so the saved clip matches
- * the preview the user heard.
+ * Cuts one or more sections out of an already-normalized MP3 and joins the
+ * kept sections in order. Re-encoding keeps the cuts frame-accurate; no extra
+ * loudness pass is applied so the saved clip matches the preview the user heard.
  */
-export function clipMp3(
+export function clipMp3Segments(
   inputPath: string,
   outputPath: string,
-  startSeconds: number,
-  durationSeconds: number,
+  segments: ClipSegment[],
 ): Promise<void> {
+  const filters = segments.map(
+    (segment, index) =>
+      `[0:a]atrim=start=${segment.startSeconds}:end=${segment.endSeconds},asetpts=PTS-STARTPTS[a${index}]`,
+  );
+  const labels = segments.map((_, index) => `[a${index}]`).join('');
+  const filterComplex = `${filters.join(';')};${labels}concat=n=${segments.length}:v=0:a=1[out]`;
+
   return runFfmpeg([
     '-hide_banner',
     '-nostdin',
@@ -186,12 +193,10 @@ export function clipMp3(
     'file,pipe',
     '-i',
     inputPath,
-    '-ss',
-    String(startSeconds),
-    '-t',
-    String(durationSeconds),
+    '-filter_complex',
+    filterComplex,
     '-map',
-    '0:a:0',
+    '[out]',
     '-vn',
     '-map_metadata',
     '-1',

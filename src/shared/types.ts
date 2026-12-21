@@ -21,6 +21,11 @@ export interface SoundDto {
   tags: TagDto[];
 }
 
+export interface ClipSegment {
+  startSeconds: number;
+  endSeconds: number;
+}
+
 export interface SoundDraftDto {
   id: string;
   name: string;

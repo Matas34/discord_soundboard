@@ -1,6 +1,7 @@
 import type {
   AdminOverview,
   ApiErrorShape,
+  ClipSegment,
   ImportSummary,
   MeResponse,
   SoundDraftDto,
@@ -184,7 +185,7 @@ export function getDraftWaveform(id: string, signal?: AbortSignal): Promise<Soun
 
 export function finalizeDraft(
   id: string,
-  input: { name: string; startSeconds: number; endSeconds: number; tagIds?: string[] },
+  input: { name: string; segments: ClipSegment[]; tagIds?: string[] },
 ): Promise<{ sound: SoundDto }> {
   return apiFetch<{ sound: SoundDto }>(
     `/api/sounds/drafts/${encodeURIComponent(id)}/finalize`,
