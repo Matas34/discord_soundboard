@@ -31,6 +31,17 @@ interface ImportedSound {
   play_count: number;
 }
 
+interface ImportedTag {
+  id: string;
+  name: string;
+  created_at: number;
+}
+
+interface ImportedSoundTag {
+  sound_id: string;
+  tag_id: string;
+}
+
 export interface ImportResult {
   summary: ImportSummary;
   addedSoundIds: string[];
@@ -67,6 +78,8 @@ export async function importBackup(
 
     let importedUsers: ImportedUser[];
     let importedSounds: ImportedSound[];
+    let importedTags: ImportedTag[] = [];
+    let importedSoundTags: ImportedSoundTag[] = [];
     try {
       importedUsers = importedDb
         .prepare(
@@ -78,6 +91,15 @@ export async function importBackup(
           'SELECT id, name, file_name, duration_ms, size_bytes, created_by, created_at, updated_at, play_count FROM sounds',
         )
         .all() as ImportedSound[];
+
+      if (tableExists(importedDb, 'tags') && tableExists(importedDb, 'sound_tags')) {
+        importedTags = importedDb
+          .prepare('SELECT id, name, created_at FROM tags')
+          .all() as ImportedTag[];
+        importedSoundTags = importedDb
+          .prepare('SELECT sound_id, tag_id FROM sound_tags')
+          .all() as ImportedSoundTag[];
+      }
     } catch {
       throw new AppError(422, 'INVALID_BACKUP', 'The backup database is invalid.');
     } finally {
@@ -166,6 +188,53 @@ export async function importBackup(
       }
     }
 
+    if (importedTags.length > 0) {
+      const findTagById = sqlite.prepare('SELECT id FROM tags WHERE id = ?');
+      const findTagByName = sqlite.prepare(
+        'SELECT id FROM tags WHERE lower(name) = lower(?)',
+      );
+      const insertTag = sqlite.prepare(
+        'INSERT OR IGNORE INTO tags (id, name, created_at) VALUES (?, ?, ?)',
+      );
+      const insertSoundTag = sqlite.prepare(
+        'INSERT OR IGNORE INTO sound_tags (sound_id, tag_id) VALUES (?, ?)',
+      );
+
+      const tagIdMap = new Map<string, string>();
+      for (const tag of importedTags) {
+        if (!tag.id || typeof tag.name !== 'string') continue;
+        const name = tag.name.trim();
+        if (!name) continue;
+
+        const existingById = findTagById.get(tag.id) as { id: string } | undefined;
+        if (existingById) {
+          tagIdMap.set(tag.id, existingById.id);
+          continue;
+        }
+
+        const existingByName = findTagByName.get(name) as { id: string } | undefined;
+        if (existingByName) {
+          tagIdMap.set(tag.id, existingByName.id);
+          continue;
+        }
+
+        insertTag.run(tag.id, name, tag.created_at ?? Date.now());
+        tagIdMap.set(tag.id, tag.id);
+      }
+
+      const addedSoundSet = new Set(addedSoundIds);
+      for (const soundTag of importedSoundTags) {
+        if (!addedSoundSet.has(soundTag.sound_id)) continue;
+        const mappedTagId = tagIdMap.get(soundTag.tag_id);
+        if (!mappedTagId) continue;
+        try {
+          insertSoundTag.run(soundTag.sound_id, mappedTagId);
+        } catch {
+          // Ignore associations that cannot be inserted.
+        }
+      }
+    }
+
     return {
       summary: {
         usersAdded,
@@ -179,6 +248,12 @@ export async function importBackup(
     await fs.rm(extractDir, { recursive: true, force: true });
     await fs.rm(zipPath, { force: true });
   }
+}
+
+function tableExists(db: Database.Database, name: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name),
+  );
 }
 
 async function verifyManifestFiles(

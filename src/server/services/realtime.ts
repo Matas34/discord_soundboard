@@ -36,4 +36,8 @@ export class RealtimeService {
   emitSoundDeleted(soundId: string): void {
     this.io?.emit('sound:deleted', { soundId });
   }
+
+  emitTagsChanged(): void {
+    this.io?.emit('tags:changed');
+  }
 }

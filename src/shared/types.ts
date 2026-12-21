@@ -5,6 +5,11 @@ export interface UserSummary {
   avatarUrl: string | null;
 }
 
+export interface TagDto {
+  id: string;
+  name: string;
+}
+
 export interface SoundDto {
   id: string;
   name: string;
@@ -13,6 +18,7 @@ export interface SoundDto {
   createdAt: number;
   playCount: number;
   uploader: UserSummary;
+  tags: TagDto[];
 }
 
 export interface SoundDraftDto {

@@ -44,6 +44,7 @@ interface UploadDialogProps {
 export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState('');
+  const [tagIds, setTagIds] = useState<string[]>([]);
   const [progress, setProgress] = useState(0);
   const [phase, setPhase] = useState<UploadPhase>('idle');
   const [draft, setDraft] = useState<SoundDraftDto | null>(null);
@@ -55,6 +56,7 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
     if (open) {
       setFile(null);
       setName('');
+      setTagIds([]);
       setProgress(0);
       setPhase('idle');
       setDraft(null);
@@ -159,6 +161,7 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
       const { sound } = await finalizeDraft(draft.id, {
         name: finalName,
         ...range,
+        tagIds,
       });
       setDraft(null);
       setPhase('idle');
@@ -210,6 +213,8 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
             key={draft.id}
             draft={draft}
             initialName={name}
+            tagIds={tagIds}
+            onTagIdsChange={setTagIds}
             busy={phase === 'saving'}
             error={error}
             onCancel={handleClose}

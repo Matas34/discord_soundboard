@@ -157,6 +157,11 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       void queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
     });
 
+    nextSocket.on('tags:changed', () => {
+      void queryClient.invalidateQueries({ queryKey: ['tags'] });
+      void queryClient.invalidateQueries({ queryKey: ['sounds'] });
+    });
+
     nextSocket.on('sound:error', (event) => {
       toast.error(event.message);
     });

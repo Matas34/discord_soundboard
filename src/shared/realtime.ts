@@ -30,6 +30,7 @@ export interface ServerToClientEvents {
   'sound:created': (event: SoundCreatedEvent) => void;
   'sound:updated': (event: SoundUpdatedEvent) => void;
   'sound:deleted': (event: SoundDeletedEvent) => void;
+  'tags:changed': () => void;
   'sound:error': (event: RealtimeErrorEvent) => void;
 }
 

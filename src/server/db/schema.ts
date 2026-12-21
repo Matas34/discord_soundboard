@@ -1,4 +1,11 @@
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
 
 export const users = sqliteTable('users', {
   id: text('id').primaryKey(),
@@ -31,6 +38,32 @@ export const sounds = sqliteTable(
   ],
 );
 
+export const tags = sqliteTable(
+  'tags',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [uniqueIndex('tags_name_unique').on(table.name)],
+);
+
+export const soundTags = sqliteTable(
+  'sound_tags',
+  {
+    soundId: text('sound_id')
+      .notNull()
+      .references(() => sounds.id, { onDelete: 'cascade' }),
+    tagId: text('tag_id')
+      .notNull()
+      .references(() => tags.id, { onDelete: 'cascade' }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.soundId, table.tagId] }),
+    index('sound_tags_tag_idx').on(table.tagId),
+  ],
+);
+
 export const sessions = sqliteTable(
   'sessions',
   {
@@ -50,4 +83,6 @@ export const sessions = sqliteTable(
 
 export type UserRow = typeof users.$inferSelect;
 export type SoundRow = typeof sounds.$inferSelect;
+export type TagRow = typeof tags.$inferSelect;
+export type SoundTagRow = typeof soundTags.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;

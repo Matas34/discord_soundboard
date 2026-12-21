@@ -7,6 +7,7 @@ import type {
   SoundDto,
   SoundSort,
   SoundWaveform,
+  TagDto,
 } from '../../shared/types';
 
 export class ApiError extends Error {
@@ -56,19 +57,54 @@ export function getMe(): Promise<MeResponse> {
   return apiFetch<MeResponse>('/api/me');
 }
 
-export async function getSounds(search = '', sort: SoundSort = 'newest'): Promise<SoundDto[]> {
+export async function getSounds(
+  search = '',
+  sort: SoundSort = 'newest',
+  tagIds: string[] = [],
+): Promise<SoundDto[]> {
   const params = new URLSearchParams();
   if (search.trim()) params.set('search', search.trim());
   params.set('sort', sort);
+  if (tagIds.length > 0) params.set('tagIds', tagIds.join(','));
   const result = await apiFetch<{ sounds: SoundDto[] }>(`/api/sounds?${params.toString()}`);
   return result.sounds;
 }
 
-export function renameSound(id: string, name: string): Promise<{ sound: SoundDto }> {
-  return apiFetch<{ sound: SoundDto }>(`/api/sounds/${encodeURIComponent(id)}`, {
+export async function getTags(): Promise<TagDto[]> {
+  const result = await apiFetch<{ tags: TagDto[] }>('/api/tags');
+  return result.tags;
+}
+
+export function createTag(name: string): Promise<{ tag: TagDto }> {
+  return apiFetch<{ tag: TagDto }>('/api/tags', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
+}
+
+export function deleteTag(id: string): Promise<void> {
+  return apiFetch<void>(`/api/tags/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function renameTag(id: string, name: string): Promise<{ tag: TagDto }> {
+  return apiFetch<{ tag: TagDto }>(`/api/tags/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: JSON.stringify({ name }),
   });
+}
+
+export function updateSound(
+  id: string,
+  input: { name?: string; tagIds?: string[] },
+): Promise<{ sound: SoundDto }> {
+  return apiFetch<{ sound: SoundDto }>(`/api/sounds/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function renameSound(id: string, name: string): Promise<{ sound: SoundDto }> {
+  return updateSound(id, { name });
 }
 
 export function deleteSound(id: string): Promise<void> {
@@ -148,7 +184,7 @@ export function getDraftWaveform(id: string, signal?: AbortSignal): Promise<Soun
 
 export function finalizeDraft(
   id: string,
-  input: { name: string; startSeconds: number; endSeconds: number },
+  input: { name: string; startSeconds: number; endSeconds: number; tagIds?: string[] },
 ): Promise<{ sound: SoundDto }> {
   return apiFetch<{ sound: SoundDto }>(
     `/api/sounds/drafts/${encodeURIComponent(id)}/finalize`,

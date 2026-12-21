@@ -4,11 +4,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyPluginAsync, FastifyReply } from 'fastify';
-import { asc, desc, eq, like } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, like, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { AppConfig } from '../config';
 import type { AppDatabase } from '../db/client';
-import { sounds, users } from '../db/schema';
+import { soundTags, sounds, users } from '../db/schema';
 import { toSoundDraftDto, toSoundDto } from '../dto';
 import { AppError, badRequest, forbidden, locked, notFound, tooLarge } from '../http/errors';
 import { ByteLimitTransform } from '../http/byte-limit';
@@ -25,6 +25,12 @@ import type { RealtimeService } from '../services/realtime';
 import type { TokenBucketLimiter } from '../services/token-bucket';
 import type { BotService } from '../bot/service';
 import { requireAuth } from '../auth/guards';
+import {
+  assertTagsExist,
+  getTagsForSound,
+  getTagsForSounds,
+  setSoundTags,
+} from '../services/tags';
 import type { SoundSort } from '../../shared/types';
 
 export interface SoundRoutesOptions {
@@ -39,16 +45,19 @@ export interface SoundRoutesOptions {
 const listQuerySchema = z.object({
   search: z.string().trim().max(100).optional().default(''),
   sort: z.enum(['newest', 'name', 'plays']).optional().default('newest'),
+  tagIds: z.string().trim().max(2000).optional(),
 });
 
-const nameBodySchema = z.object({
-  name: z.string(),
+const patchSoundBodySchema = z.object({
+  name: z.string().optional(),
+  tagIds: z.array(z.string()).max(50).optional(),
 });
 
 const finalizeDraftBodySchema = z.object({
   name: z.string().max(100).optional(),
   startSeconds: z.number().finite(),
   endSeconds: z.number().finite(),
+  tagIds: z.array(z.string()).max(50).optional(),
 });
 
 function canModify(
@@ -142,16 +151,39 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
     return draft;
   }
 
-  app.get<{ Querystring: { search?: string; sort?: SoundSort } }>(
+  app.get<{ Querystring: { search?: string; sort?: SoundSort; tagIds?: string } }>(
     '/api/sounds',
     async (request) => {
       const query = listQuerySchema.parse(request.query);
+      const tagIds = [
+        ...new Set(
+          (query.tagIds ?? '')
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean),
+        ),
+      ];
       const base = db
         .select({ sound: sounds, uploader: users })
         .from(sounds)
         .innerJoin(users, eq(sounds.createdBy, users.id));
 
-      const where = query.search ? like(sounds.name, `%${query.search}%`) : undefined;
+      const conditions = [];
+      if (query.search) conditions.push(like(sounds.name, `%${query.search}%`));
+      if (tagIds.length > 0) {
+        conditions.push(
+          inArray(
+            sounds.id,
+            db
+              .select({ soundId: soundTags.soundId })
+              .from(soundTags)
+              .where(inArray(soundTags.tagId, tagIds))
+              .groupBy(soundTags.soundId)
+              .having(sql`count(distinct ${soundTags.tagId}) = ${tagIds.length}`),
+          ),
+        );
+      }
+      const where = conditions.length > 0 ? and(...conditions) : undefined;
       const order =
         query.sort === 'name'
           ? asc(sounds.name)
@@ -160,7 +192,15 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
             : desc(sounds.createdAt);
 
       const rows = where ? base.where(where).orderBy(order).all() : base.orderBy(order).all();
-      return { sounds: rows.map((row) => toSoundDto(row.sound, row.uploader)) };
+      const tagsBySound = getTagsForSounds(
+        db,
+        rows.map((row) => row.sound.id),
+      );
+      return {
+        sounds: rows.map((row) =>
+          toSoundDto(row.sound, row.uploader, tagsBySound.get(row.sound.id) ?? []),
+        ),
+      };
     },
   );
 
@@ -289,6 +329,8 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
       if (dataLock.locked) throw locked(dataLock.currentReason ?? undefined);
       const draft = getOwnedDraft(request.params.id, request.auth.user.id);
       const body = finalizeDraftBodySchema.parse(request.body);
+      const tagIds = body.tagIds ?? [];
+      assertTagsExist(db, tagIds);
 
       const row = await finalizeDraft({
         db,
@@ -299,9 +341,10 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
         endSeconds: body.endSeconds,
       });
 
+      if (tagIds.length > 0) setSoundTags(db, row.id, tagIds);
       await drafts.remove(draft.id);
 
-      const sound = toSoundDto(row, request.auth.user);
+      const sound = toSoundDto(row, request.auth.user, getTagsForSound(db, row.id));
       realtime.emitSoundCreated(sound);
       return { sound };
     },
@@ -346,8 +389,9 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
     if (!request.auth) throw forbidden();
     if (dataLock.locked) throw locked(dataLock.currentReason ?? undefined);
 
-    const body = nameBodySchema.parse(request.body);
-    const name = validateSoundName(body.name);
+    const body = patchSoundBodySchema.parse(request.body);
+    const name = body.name !== undefined ? validateSoundName(body.name) : undefined;
+    const tagIds = body.tagIds !== undefined ? assertTagsExist(db, body.tagIds) : undefined;
     const row = db.select().from(sounds).where(eq(sounds.id, request.params.id)).get();
     if (!row) throw notFound('Sound not found.');
     if (!canModify(request.auth.user.id, request.auth.isAdmin, row.createdBy)) {
@@ -355,16 +399,19 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
     }
 
     const now = Date.now();
+    const nextName = name ?? row.name;
     db.update(sounds)
-      .set({ name, updatedAt: now })
+      .set({ name: nextName, updatedAt: now })
       .where(eq(sounds.id, row.id))
       .run();
+
+    if (tagIds !== undefined) setSoundTags(db, row.id, tagIds);
 
     const uploader = db.select().from(users).where(eq(users.id, row.createdBy)).get();
     if (!uploader) throw notFound('The sound uploader no longer exists.');
 
-    const updated = { ...row, name, updatedAt: now };
-    const sound = toSoundDto(updated, uploader);
+    const updated = { ...row, name: nextName, updatedAt: now };
+    const sound = toSoundDto(updated, uploader, getTagsForSound(db, row.id));
     realtime.emitSoundUpdated(sound);
     return { sound };
   });

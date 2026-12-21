@@ -79,6 +79,89 @@ describe('backup export and additive import', () => {
     expect(fs.existsSync(zipForImport)).toBe(false);
   });
 
+  it('round-trips tags and sound tag assignments', async () => {
+    const sourceConfig = testConfig(makeTempDir('soundboard-src-'));
+    const source = await setupDb(sourceConfig);
+    handles.push(source);
+
+    insertUser(source, TEST_USER_ID, 'matas');
+    const sound = insertSound(source, sourceConfig, {
+      createdBy: TEST_USER_ID,
+      name: 'Tagged sound',
+    });
+    const tagId = '44444444-4444-4444-4444-444444444444';
+    source.sqlite
+      .prepare('INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)')
+      .run(tagId, 'Funny', Date.now());
+    source.sqlite
+      .prepare('INSERT INTO sound_tags (sound_id, tag_id) VALUES (?, ?)')
+      .run(sound.id, tagId);
+
+    const backup = await createBackup(sourceConfig, source.sqlite, source.dbPath);
+    const targetConfig = testConfig(makeTempDir('soundboard-dst-'));
+    const target = await setupDb(targetConfig);
+    handles.push(target);
+    const zipForImport = path.join(targetConfig.tmpDir, 'backup.zip');
+    await fs.promises.copyFile(backup.zipPath, zipForImport);
+    await backup.cleanup();
+
+    await importBackup(targetConfig, target.sqlite, zipForImport);
+
+    const importedTag = target.sqlite
+      .prepare('SELECT id, name FROM tags')
+      .get() as { id: string; name: string } | undefined;
+    expect(importedTag).toEqual({ id: tagId, name: 'Funny' });
+
+    const importedLink = target.sqlite
+      .prepare('SELECT sound_id, tag_id FROM sound_tags')
+      .get() as { sound_id: string; tag_id: string } | undefined;
+    expect(importedLink).toEqual({ sound_id: sound.id, tag_id: tagId });
+  });
+
+  it('reuses existing tags by name when importing', async () => {
+    const sourceConfig = testConfig(makeTempDir('soundboard-src-'));
+    const source = await setupDb(sourceConfig);
+    handles.push(source);
+
+    insertUser(source, TEST_USER_ID, 'matas');
+    const sound = insertSound(source, sourceConfig, {
+      createdBy: TEST_USER_ID,
+      name: 'Tagged sound',
+    });
+    const sourceTagId = '55555555-5555-5555-5555-555555555555';
+    source.sqlite
+      .prepare('INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)')
+      .run(sourceTagId, 'Funny', Date.now());
+    source.sqlite
+      .prepare('INSERT INTO sound_tags (sound_id, tag_id) VALUES (?, ?)')
+      .run(sound.id, sourceTagId);
+
+    const targetConfig = testConfig(makeTempDir('soundboard-dst-'));
+    const target = await setupDb(targetConfig);
+    handles.push(target);
+    const existingTagId = '66666666-6666-6666-6666-666666666666';
+    target.sqlite
+      .prepare('INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)')
+      .run(existingTagId, 'funny', Date.now());
+
+    const backup = await createBackup(sourceConfig, source.sqlite, source.dbPath);
+    const zipForImport = path.join(targetConfig.tmpDir, 'backup.zip');
+    await fs.promises.copyFile(backup.zipPath, zipForImport);
+    await backup.cleanup();
+
+    await importBackup(targetConfig, target.sqlite, zipForImport);
+
+    const tags = target.sqlite.prepare('SELECT id, name FROM tags').all() as {
+      id: string;
+      name: string;
+    }[];
+    expect(tags).toEqual([{ id: existingTagId, name: 'funny' }]);
+    const links = target.sqlite
+      .prepare('SELECT sound_id, tag_id FROM sound_tags')
+      .all() as { sound_id: string; tag_id: string }[];
+    expect(links).toEqual([{ sound_id: sound.id, tag_id: existingTagId }]);
+  });
+
   it('skips sounds that already exist and never overwrites them', async () => {
     const sourceConfig = testConfig(makeTempDir('soundboard-src-'));
     const source = await setupDb(sourceConfig);

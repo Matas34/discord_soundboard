@@ -1,4 +1,4 @@
-import type { SoundDraftDto, SoundDto, UserSummary } from '../shared/types';
+import type { SoundDraftDto, SoundDto, TagDto, UserSummary } from '../shared/types';
 import type { AppConfig } from './config';
 import type { SoundRow, UserRow } from './db/schema';
 import type { SoundDraft } from './media/drafts';
@@ -17,7 +17,11 @@ export function toUserSummary(user: UserRow): UserSummary {
   };
 }
 
-export function toSoundDto(sound: SoundRow, uploader: UserRow): SoundDto {
+export function toSoundDto(
+  sound: SoundRow,
+  uploader: UserRow,
+  tags: TagDto[] = [],
+): SoundDto {
   return {
     id: sound.id,
     name: sound.name,
@@ -26,6 +30,7 @@ export function toSoundDto(sound: SoundRow, uploader: UserRow): SoundDto {
     createdAt: sound.createdAt,
     playCount: sound.playCount,
     uploader: toUserSummary(uploader),
+    tags,
   };
 }
 

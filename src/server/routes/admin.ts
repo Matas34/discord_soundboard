@@ -10,6 +10,7 @@ import type { AppConfig } from '../config';
 import type { AppDatabase } from '../db/client';
 import { sounds, users } from '../db/schema';
 import { avatarUrl, toSoundDto } from '../dto';
+import { getTagsForSound } from '../services/tags';
 import { badRequest, conflict, locked } from '../http/errors';
 import { ByteLimitTransform } from '../http/byte-limit';
 import { requireAdmin } from '../auth/guards';
@@ -155,7 +156,11 @@ export const adminRoutes: FastifyPluginAsync<AdminRoutesOptions> = async (app, o
             .innerJoin(users, eq(sounds.createdBy, users.id))
             .where(eq(sounds.id, soundId))
             .get();
-          if (row) realtime.emitSoundCreated(toSoundDto(row.sound, row.uploader));
+          if (row) {
+            realtime.emitSoundCreated(
+              toSoundDto(row.sound, row.uploader, getTagsForSound(db, row.sound.id)),
+            );
+          }
         }
 
         request.log.info(result.summary, 'Backup import completed');

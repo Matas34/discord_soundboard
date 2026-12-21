@@ -9,6 +9,7 @@ import { Loader2, Pause, Play, Scissors } from 'lucide-react';
 import type { SoundDraftDto } from '../../shared/types';
 import { getDraftWaveform } from '../lib/api';
 import { Spinner } from './Spinner';
+import { TagPicker } from './TagPicker';
 
 const MIN_CLIP_SECONDS = 0.2;
 
@@ -26,6 +27,8 @@ function formatSeconds(seconds: number): string {
 interface ClipEditorProps {
   draft: SoundDraftDto;
   initialName: string;
+  tagIds: string[];
+  onTagIdsChange: (tagIds: string[]) => void;
   busy: boolean;
   error: string | null;
   onCancel: () => void;
@@ -38,6 +41,8 @@ interface ClipEditorProps {
 export function ClipEditor({
   draft,
   initialName,
+  tagIds,
+  onTagIdsChange,
   busy,
   error,
   onCancel,
@@ -362,6 +367,17 @@ export function ClipEditor({
           disabled={busy}
           className="mt-2 w-full rounded-xl border border-white/15 bg-slate-900/80 px-3 py-2 text-sm text-white outline-none transition focus:border-cyan-300/60 focus:ring-2 focus:ring-cyan-400/20 disabled:opacity-60"
         />
+      </div>
+
+      <div className="mt-4">
+        <p className="text-xs font-medium text-slate-300">Tags</p>
+        <div className="mt-2">
+          <TagPicker
+            selectedIds={tagIds}
+            onChange={onTagIdsChange}
+            disabled={busy}
+          />
+        </div>
       </div>
 
       {error && (

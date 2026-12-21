@@ -13,6 +13,7 @@ import type { AppDatabase } from './db/client';
 import { getAuthContext, getRequestSessionToken } from './auth/session';
 import { authRoutes } from './auth/routes';
 import { soundRoutes } from './routes/sounds';
+import { tagRoutes } from './routes/tags';
 import { cleanupOrphanedDrafts } from './media/drafts';
 import { adminRoutes } from './routes/admin';
 import { systemRoutes } from './routes/system';
@@ -181,6 +182,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
 
   await app.register(systemRoutes, { sqlite });
   await app.register(authRoutes, { config, db });
+  await app.register(tagRoutes, { db, realtime });
   await app.register(soundRoutes, {
     config,
     db,

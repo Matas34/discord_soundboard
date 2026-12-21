@@ -138,6 +138,215 @@ describe('HTTP API permissions and auth', () => {
     expect(fs.existsSync(path.join(config.soundsDir, sound.fileName))).toBe(false);
   });
 
+  it('creates, lists, and deletes tags for any authenticated user', async () => {
+    const { app: server, tokens } = await setup();
+
+    const unauthorized = await server.inject({
+      method: 'GET',
+      url: '/api/tags',
+    });
+    expect(unauthorized.statusCode).toBe(401);
+
+    const create = await server.inject({
+      method: 'POST',
+      url: '/api/tags',
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: { name: '  Funny  ' },
+    });
+    expect(create.statusCode).toBe(201);
+    const funny = create.json().tag as { id: string; name: string };
+    expect(funny.name).toBe('Funny');
+
+    const duplicate = await server.inject({
+      method: 'POST',
+      url: '/api/tags',
+      headers: { cookie: `sid=${tokens.other}` },
+      payload: { name: 'funny' },
+    });
+    expect(duplicate.statusCode).toBe(409);
+
+    const empty = await server.inject({
+      method: 'POST',
+      url: '/api/tags',
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: { name: '   ' },
+    });
+    expect(empty.statusCode).toBe(400);
+
+    const second = await server.inject({
+      method: 'POST',
+      url: '/api/tags',
+      headers: { cookie: `sid=${tokens.other}` },
+      payload: { name: 'Loud' },
+    });
+    expect(second.statusCode).toBe(201);
+
+    const list = await server.inject({
+      method: 'GET',
+      url: '/api/tags',
+      headers: { cookie: `sid=${tokens.owner}` },
+    });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().tags.map((tag: { name: string }) => tag.name)).toEqual([
+      'Funny',
+      'Loud',
+    ]);
+
+    const rename = await server.inject({
+      method: 'PATCH',
+      url: `/api/tags/${funny.id}`,
+      headers: { cookie: `sid=${tokens.other}` },
+      payload: { name: 'Hilarious' },
+    });
+    expect(rename.statusCode).toBe(200);
+    expect(rename.json().tag).toEqual({ id: funny.id, name: 'Hilarious' });
+
+    const renameDuplicate = await server.inject({
+      method: 'PATCH',
+      url: `/api/tags/${second.json().tag.id}`,
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: { name: 'hilarious' },
+    });
+    expect(renameDuplicate.statusCode).toBe(409);
+
+    const renameEmpty = await server.inject({
+      method: 'PATCH',
+      url: `/api/tags/${funny.id}`,
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: { name: '  ' },
+    });
+    expect(renameEmpty.statusCode).toBe(400);
+
+    const remove = await server.inject({
+      method: 'DELETE',
+      url: `/api/tags/${funny.id}`,
+      headers: { cookie: `sid=${tokens.other}` },
+    });
+    expect(remove.statusCode).toBe(204);
+
+    const after = await server.inject({
+      method: 'GET',
+      url: '/api/tags',
+      headers: { cookie: `sid=${tokens.owner}` },
+    });
+    expect(after.json().tags.map((tag: { name: string }) => tag.name)).toEqual(['Loud']);
+  });
+
+  it('applies tags to sounds and filters by tag', async () => {
+    const { app: server, config, handle: dbHandle, tokens } = await setup();
+    const airhorn = insertSound(dbHandle, config, {
+      createdBy: TEST_USER_ID,
+      name: 'Airhorn',
+    });
+    const boom = insertSound(dbHandle, config, {
+      createdBy: TEST_USER_ID,
+      name: 'Boom',
+    });
+
+    const createTag = async (name: string): Promise<{ id: string; name: string }> => {
+      const response = await server.inject({
+        method: 'POST',
+        url: '/api/tags',
+        headers: { cookie: `sid=${tokens.owner}` },
+        payload: { name },
+      });
+      expect(response.statusCode).toBe(201);
+      return response.json().tag;
+    };
+    const funny = await createTag('Funny');
+    const loud = await createTag('Loud');
+
+    const forbidden = await server.inject({
+      method: 'PATCH',
+      url: `/api/sounds/${airhorn.id}`,
+      headers: { cookie: `sid=${tokens.other}` },
+      payload: { tagIds: [funny.id] },
+    });
+    expect(forbidden.statusCode).toBe(403);
+
+    const invalid = await server.inject({
+      method: 'PATCH',
+      url: `/api/sounds/${airhorn.id}`,
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: { tagIds: ['00000000-0000-0000-0000-000000000000'] },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const tagAirhorn = await server.inject({
+      method: 'PATCH',
+      url: `/api/sounds/${airhorn.id}`,
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: { tagIds: [funny.id, loud.id] },
+    });
+    expect(tagAirhorn.statusCode).toBe(200);
+    expect(tagAirhorn.json().sound.tags.map((tag: { name: string }) => tag.name)).toEqual([
+      'Funny',
+      'Loud',
+    ]);
+
+    const tagBoom = await server.inject({
+      method: 'PATCH',
+      url: `/api/sounds/${boom.id}`,
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: { tagIds: [loud.id] },
+    });
+    expect(tagBoom.statusCode).toBe(200);
+
+    const byFunny = await server.inject({
+      method: 'GET',
+      url: `/api/sounds?tagIds=${funny.id}`,
+      headers: { cookie: `sid=${tokens.other}` },
+    });
+    expect(byFunny.statusCode).toBe(200);
+    expect(byFunny.json().sounds.map((sound: { id: string }) => sound.id)).toEqual([
+      airhorn.id,
+    ]);
+    expect(
+      byFunny.json().sounds[0].tags.map((tag: { name: string }) => tag.name),
+    ).toEqual(['Funny', 'Loud']);
+
+    const byLoud = await server.inject({
+      method: 'GET',
+      url: `/api/sounds?tagIds=${loud.id}`,
+      headers: { cookie: `sid=${tokens.other}` },
+    });
+    expect(byLoud.json().sounds).toHaveLength(2);
+
+    const byBothTags = await server.inject({
+      method: 'GET',
+      url: `/api/sounds?tagIds=${funny.id},${loud.id}`,
+      headers: { cookie: `sid=${tokens.other}` },
+    });
+    expect(byBothTags.statusCode).toBe(200);
+    expect(byBothTags.json().sounds.map((sound: { id: string }) => sound.id)).toEqual([
+      airhorn.id,
+    ]);
+
+    const searchAndTag = await server.inject({
+      method: 'GET',
+      url: `/api/sounds?search=Boom&tagIds=${funny.id}`,
+      headers: { cookie: `sid=${tokens.other}` },
+    });
+    expect(searchAndTag.json().sounds).toEqual([]);
+
+    const removeTag = await server.inject({
+      method: 'DELETE',
+      url: `/api/tags/${funny.id}`,
+      headers: { cookie: `sid=${tokens.other}` },
+    });
+    expect(removeTag.statusCode).toBe(204);
+
+    const afterDelete = await server.inject({
+      method: 'GET',
+      url: `/api/sounds?tagIds=${loud.id}`,
+      headers: { cookie: `sid=${tokens.other}` },
+    });
+    expect(afterDelete.json().sounds).toHaveLength(2);
+    expect(
+      afterDelete.json().sounds[0].tags.map((tag: { name: string }) => tag.name),
+    ).toEqual(['Loud']);
+  });
+
   it('streams audio only to authenticated users and supports ranges', async () => {
     const { app: server, config, handle: dbHandle, tokens } = await setup();
     const sound = insertSound(dbHandle, config, {
