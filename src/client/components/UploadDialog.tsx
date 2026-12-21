@@ -181,9 +181,7 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
       aria-labelledby="upload-title"
     >
       <div
-        className={`glass-panel max-h-[calc(100vh-2rem)] w-full overflow-y-auto rounded-2xl p-6 shadow-2xl shadow-slate-950/60 ${
-          draft ? 'max-w-2xl' : 'max-w-lg'
-        }`}
+        className="glass-panel max-h-[calc(100vh-2rem)] w-full max-w-2xl overflow-y-auto rounded-2xl p-6 shadow-2xl shadow-slate-950/60"
       >
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -247,15 +245,15 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
               ) : (
                 <div
                   {...getRootProps()}
-                  className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 text-center transition ${
+                  className={`flex min-h-[420px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-20 text-center transition sm:min-h-[480px] ${
                     isDragActive
                       ? 'border-cyan-300/70 bg-cyan-400/5'
                       : 'border-white/15 bg-white/[0.02] hover:border-cyan-300/40'
                   }`}
                 >
                   <input {...getInputProps()} />
-                  <UploadCloud className="h-8 w-8 text-slate-400" />
-                  <p className="mt-3 text-sm font-medium text-slate-200">
+                  <UploadCloud className="h-14 w-14 text-slate-400" />
+                  <p className="mt-4 text-base font-medium text-slate-200">
                     {isDragActive ? 'Drop the file here' : 'Drop a file or click to browse'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
