@@ -73,7 +73,7 @@ export function Header({ me, onUpload }: HeaderProps) {
               step="0.01"
               value={playback.volume}
               onChange={(event) => playback.setVolume(Number(event.target.value))}
-              className="h-1.5 w-20 cursor-pointer accent-cyan-400"
+              className="h-1.5 w-28 cursor-pointer accent-cyan-400"
               aria-label="Local playback volume"
             />
           </div>

@@ -1,5 +1,7 @@
+import { DEFAULT_VOLUME_POSITION, volumeToGain } from './volume';
+
 class AudioEngine {
-  private volume = 0.8;
+  private volume = volumeToGain(DEFAULT_VOLUME_POSITION);
   private active = new Map<string, HTMLAudioElement>();
 
   setVolume(volume: number): void {

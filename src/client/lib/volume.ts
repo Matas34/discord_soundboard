@@ -1,4 +1,4 @@
-export const DEFAULT_VOLUME_POSITION = 0.8;
+export const DEFAULT_VOLUME_POSITION = 0.5;
 
 export interface AudioPreferences {
   volume: number;
