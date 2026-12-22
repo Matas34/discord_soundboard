@@ -298,10 +298,17 @@ export function SoundCard({ sound, me }: SoundCardProps) {
       )}
 
       {confirmingDelete && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center rounded-2xl bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full text-center">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Delete ${sound.name}`}
+        >
+          <div className="glass-panel max-h-[calc(100vh-2rem)] w-full max-w-sm overflow-y-auto rounded-2xl p-5 text-center shadow-2xl shadow-slate-950/60">
             <Trash2 className="mx-auto h-6 w-6 text-rose-300" />
-            <p className="mt-2 text-sm font-medium text-white">Delete “{sound.name}”?</p>
+            <p className="mt-2 text-sm font-medium text-white [overflow-wrap:anywhere]">
+              Delete “{sound.name}”?
+            </p>
             <p className="mt-1 text-xs text-slate-400">This cannot be undone.</p>
             <div className="mt-4 flex justify-center gap-2">
               <button
