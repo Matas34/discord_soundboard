@@ -5,9 +5,22 @@ import type { AppConfig } from '../config';
 import type { AppDatabase } from '../db/client';
 import { sounds, type SoundRow } from '../db/schema';
 import { badRequest, unprocessable } from '../http/errors';
-import type { ClipSegment } from '../../shared/types';
+import {
+  EQ_BANDS,
+  EQ_MAX_GAIN_DB,
+  EQ_MIN_GAIN_DB,
+  MAX_BOOST_MULTIPLIER,
+  MIN_BOOST_MULTIPLIER,
+  type ClipSegment,
+} from '../../shared/types';
 import type { SoundDraft } from './drafts';
-import { clipMp3Segments, probeMedia, transcodeToMp3 } from './ffmpeg';
+import {
+  clipMp3Segments,
+  measureClipLoudness,
+  probeMedia,
+  transcodeToMp3,
+  type ClipLoudness,
+} from './ffmpeg';
 
 export const ALLOWED_EXTENSIONS = new Set([
   '.mp3',
@@ -179,34 +192,112 @@ export function validateClipSegments(
   return normalized;
 }
 
-export interface FinalizeDraftInput {
-  db: AppDatabase;
+export function validateBoostMultiplier(multiplier: number | undefined): number {
+  const value = multiplier ?? 1;
+  if (
+    !Number.isFinite(value) ||
+    value < MIN_BOOST_MULTIPLIER ||
+    value > MAX_BOOST_MULTIPLIER
+  ) {
+    throw badRequest(
+      `Volume multiplier must be between ${MIN_BOOST_MULTIPLIER}× and ${MAX_BOOST_MULTIPLIER}×.`,
+      'INVALID_BOOST',
+    );
+  }
+  return Math.round(value * 100) / 100;
+}
+
+export function validateEqGainsDb(eqGainsDb: number[] | undefined): number[] {
+  if (eqGainsDb === undefined) return EQ_BANDS.map(() => 0);
+
+  if (!Array.isArray(eqGainsDb) || eqGainsDb.length !== EQ_BANDS.length) {
+    throw badRequest(
+      'The frequency curve must provide a gain for each frequency band.',
+      'INVALID_EQ',
+    );
+  }
+
+  return eqGainsDb.map((gainDb) => {
+    if (
+      !Number.isFinite(gainDb) ||
+      gainDb < EQ_MIN_GAIN_DB ||
+      gainDb > EQ_MAX_GAIN_DB
+    ) {
+      throw badRequest(
+        `Frequency curve gains must be between ${EQ_MIN_GAIN_DB} and ${EQ_MAX_GAIN_DB} dB.`,
+        'INVALID_EQ',
+      );
+    }
+    return Math.round(gainDb * 10) / 10;
+  });
+}
+
+export interface MeasureDraftLoudnessInput {
   config: AppConfig;
   draft: SoundDraft;
-  requestedName?: string;
   segments: ClipSegment[];
+  eqGainsDb?: number[];
 }
 
 /**
- * Cuts the requested sections out of a draft, joins the kept parts, stores the
- * result as a sound, and returns the new library row. The draft itself is
- * removed by the route after success.
+ * Measures the loudness of the selected draft sections with the frequency
+ * curve applied. The boost multiplier is intentionally left out so the UI can
+ * show the effect of changing it immediately.
  */
-export async function finalizeDraft(input: FinalizeDraftInput): Promise<SoundRow> {
-  const { db, config, draft, requestedName, segments } = input;
+export async function measureDraftLoudness(
+  input: MeasureDraftLoudnessInput,
+): Promise<ClipLoudness> {
+  const { config, draft, segments, eqGainsDb } = input;
   const probe = await probeMedia(draft.filePath);
   const validatedSegments = validateClipSegments(
     segments,
     probe.durationSeconds,
     config.maxOutputDurationSeconds,
   );
+  const validatedEqGainsDb = validateEqGainsDb(eqGainsDb);
+  return measureClipLoudness(draft.filePath, validatedSegments, validatedEqGainsDb);
+}
+
+export interface FinalizeDraftInput {
+  db: AppDatabase;
+  config: AppConfig;
+  draft: SoundDraft;
+  requestedName?: string;
+  segments: ClipSegment[];
+  boostMultiplier?: number;
+  eqGainsDb?: number[];
+}
+
+/**
+ * Cuts the requested sections out of a draft, joins the kept parts, applies
+ * the requested frequency curve and volume multiplier, stores the result as a
+ * sound, and returns the new library row. The draft itself is removed by the
+ * route after success.
+ */
+export async function finalizeDraft(input: FinalizeDraftInput): Promise<SoundRow> {
+  const { db, config, draft, requestedName, segments, boostMultiplier, eqGainsDb } =
+    input;
+  const probe = await probeMedia(draft.filePath);
+  const validatedSegments = validateClipSegments(
+    segments,
+    probe.durationSeconds,
+    config.maxOutputDurationSeconds,
+  );
+  const validatedBoostMultiplier = validateBoostMultiplier(boostMultiplier);
+  const validatedEqGainsDb = validateEqGainsDb(eqGainsDb);
 
   const soundId = randomUUID();
   const tempOutput = path.join(config.tmpDir, `${soundId}.mp3`);
   const finalPath = path.join(config.soundsDir, `${soundId}.mp3`);
 
   try {
-    await clipMp3Segments(draft.filePath, tempOutput, validatedSegments);
+    await clipMp3Segments(
+      draft.filePath,
+      tempOutput,
+      validatedSegments,
+      validatedBoostMultiplier,
+      validatedEqGainsDb,
+    );
 
     const outputProbe = await probeMedia(tempOutput);
 

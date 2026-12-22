@@ -5,15 +5,64 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Loader2, Pause, Play, Scissors, Undo2 } from 'lucide-react';
-import type { ClipSegment, SoundDraftDto } from '../../shared/types';
-import { getDraftWaveform } from '../lib/api';
+import {
+  ChevronDown,
+  Loader2,
+  Pause,
+  Play,
+  Scissors,
+  SlidersHorizontal,
+  Target,
+  Undo2,
+  Volume2,
+} from 'lucide-react';
+import {
+  EQ_BANDS,
+  MAX_BOOST_MULTIPLIER,
+  MIN_BOOST_MULTIPLIER,
+  TARGET_LUFS,
+  type ClipSegment,
+  type SoundDraftDto,
+  type SoundLoudness,
+} from '../../shared/types';
+import { getDraftWaveform, measureDraftLoudness } from '../lib/api';
+import { EqCurve } from './EqCurve';
 import { Spinner } from './Spinner';
 import { TagPicker } from './TagPicker';
 
 const MIN_CLIP_SECONDS = 0.2;
 const MIN_CUT_SECONDS = 0.05;
 const EPSILON = 0.001;
+const LOUDNESS_DEBOUNCE_MS = 400;
+
+function formatMultiplier(value: number): string {
+  return String(Math.round(value * 100) / 100);
+}
+
+function eqPreset(values: Record<number, number>): number[] {
+  return EQ_BANDS.map((band) => values[band.frequency] ?? 0);
+}
+
+const EQ_PRESETS: Array<{ label: string; gains: number[] }> = [
+  { label: 'Flat', gains: eqPreset({}) },
+  {
+    label: 'Reduce noise',
+    gains: eqPreset({ 60: -18, 170: -6, 8000: -12, 16000: -24 }),
+  },
+  { label: 'Less rumble', gains: eqPreset({ 60: -24, 170: -18, 350: -6 }) },
+  { label: 'Less hiss', gains: eqPreset({ 3500: -6, 8000: -18, 16000: -24 }) },
+  {
+    label: 'Voice focus',
+    gains: eqPreset({ 60: -18, 170: -10, 3500: 2, 8000: -6, 16000: -18 }),
+  },
+];
+
+function gainsEqual(left: number[], right: number[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((value, index) => Math.abs(value - (right[index] ?? 0)) < 0.05)
+  );
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
@@ -59,7 +108,12 @@ interface ClipEditorProps {
   busy: boolean;
   error: string | null;
   onCancel: () => void;
-  onConfirm: (name: string, segments: ClipSegment[]) => void;
+  onConfirm: (
+    name: string,
+    segments: ClipSegment[],
+    boostMultiplier: number,
+    eqGainsDb: number[],
+  ) => void;
 }
 
 type DragHandle = 'start' | 'end' | 'move';
@@ -91,11 +145,25 @@ export function ClipEditor({
   const [cutMode, setCutMode] = useState(false);
   const [cutSelection, setCutSelection] = useState<ClipSegment | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [volumeOpen, setVolumeOpen] = useState(false);
+  const [boostMultiplier, setBoostMultiplier] = useState(1);
+  const [multiplierText, setMultiplierText] = useState('1');
+  const [eqGains, setEqGains] = useState<number[]>(() => EQ_BANDS.map(() => 0));
+  const [measurement, setMeasurement] = useState<
+    (SoundLoudness & { key: string }) | null
+  >(null);
+  const [measuring, setMeasuring] = useState(false);
+  const [measureError, setMeasureError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
 
   const waveformRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
+  const eqFiltersRef = useRef<BiquadFilterNode[]>([]);
+  const boostMultiplierRef = useRef(boostMultiplier);
+  const eqGainsRef = useRef(eqGains);
   const dragRef = useRef<{ kind: DragHandle; index: number } | null>(null);
   const moveOriginRef = useRef<{
     clientX: number;
@@ -106,6 +174,8 @@ export function ClipEditor({
   const playIndexRef = useRef(0);
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
+
+  const loudnessKey = JSON.stringify({ segments, eqGainsDb: eqGains });
 
   useEffect(() => {
     let cancelled = false;
@@ -136,6 +206,50 @@ export function ClipEditor({
     audio.preload = 'auto';
     audioRef.current = audio;
 
+    const AudioContextClass =
+      window.AudioContext ??
+      (window as typeof window & { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    let context: AudioContext | null = null;
+    let gainNode: GainNode | null = null;
+    let eqFilters: BiquadFilterNode[] = [];
+
+    if (AudioContextClass) {
+      try {
+        const audioContext = new AudioContextClass();
+        context = audioContext;
+        const source = audioContext.createMediaElementSource(audio);
+        gainNode = audioContext.createGain();
+        gainNode.gain.value = boostMultiplierRef.current;
+        source.connect(gainNode);
+
+        let tail: AudioNode = gainNode;
+        eqFilters = EQ_BANDS.map((band, index) => {
+          const filter = audioContext.createBiquadFilter();
+          filter.type = 'peaking';
+          filter.frequency.value = band.frequency;
+          filter.Q.value = band.q;
+          filter.gain.value = eqGainsRef.current[index] ?? 0;
+          tail.connect(filter);
+          tail = filter;
+          return filter;
+        });
+        tail.connect(audioContext.destination);
+
+        audioContextRef.current = audioContext;
+        gainNodeRef.current = gainNode;
+        eqFiltersRef.current = eqFilters;
+      } catch {
+        if (context) void context.close().catch(() => undefined);
+        context = null;
+        gainNode = null;
+        eqFilters = [];
+        audioContextRef.current = null;
+        gainNodeRef.current = null;
+        eqFiltersRef.current = [];
+      }
+    }
+
     const handleEnded = (): void => {
       setPlaying(false);
       const first = segmentsRef.current[0];
@@ -151,8 +265,69 @@ export function ClipEditor({
       audio.removeAttribute('src');
       audio.load();
       if (audioRef.current === audio) audioRef.current = null;
+      if (gainNodeRef.current === gainNode) gainNodeRef.current = null;
+      if (audioContextRef.current === context) audioContextRef.current = null;
+      if (eqFiltersRef.current === eqFilters) eqFiltersRef.current = [];
+      if (context) void context.close().catch(() => undefined);
     };
   }, [draft.audioUrl]);
+
+  useEffect(() => {
+    boostMultiplierRef.current = boostMultiplier;
+    const context = audioContextRef.current;
+    const gainNode = gainNodeRef.current;
+    if (context && gainNode) {
+      gainNode.gain.setValueAtTime(boostMultiplier, context.currentTime);
+    } else {
+      const audio = audioRef.current;
+      if (audio) audio.volume = Math.min(1, boostMultiplier);
+    }
+  }, [boostMultiplier]);
+
+  useEffect(() => {
+    eqGainsRef.current = eqGains;
+    const context = audioContextRef.current;
+    const filters = eqFiltersRef.current;
+    if (!context || filters.length === 0) return;
+
+    filters.forEach((filter, index) => {
+      filter.gain.setValueAtTime(eqGains[index] ?? 0, context.currentTime);
+    });
+  }, [eqGains]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const key = loudnessKey;
+
+    const timer = window.setTimeout(() => {
+      setMeasuring(true);
+      setMeasureError(null);
+
+      void measureDraftLoudness(
+        draft.id,
+        { segments: segmentsRef.current, eqGainsDb: eqGainsRef.current },
+        controller.signal,
+      )
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          setMeasurement({ ...result, key });
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          setMeasureError(
+            error instanceof Error ? error.message : 'Could not measure the loudness.',
+          );
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setMeasuring(false);
+        });
+    }, LOUDNESS_DEBOUNCE_MS);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [draft.id, loudnessKey]);
 
   useEffect(() => {
     if (!playing) return;
@@ -223,6 +398,8 @@ export function ClipEditor({
     setPlayhead(first.startSeconds);
 
     try {
+      const context = audioContextRef.current;
+      if (context && context.state === 'suspended') await context.resume();
       await audio.play();
       setPlaying(true);
     } catch {
@@ -445,6 +622,68 @@ export function ClipEditor({
   };
 
   const keptSeconds = totalDuration(segments);
+  const boostGain = boostMultiplier;
+  const currentMeasurement =
+    measurement && measurement.key === loudnessKey ? measurement : null;
+  const baseLufs = currentMeasurement?.lufs ?? null;
+  const currentLufs =
+    baseLufs === null ? null : baseLufs + 20 * Math.log10(boostMultiplier);
+  const targetDelta = currentLufs === null ? null : currentLufs - TARGET_LUFS;
+  const onTarget = targetDelta !== null && Math.abs(targetDelta) <= 1;
+  const targetTone =
+    targetDelta === null
+      ? 'text-slate-400'
+      : onTarget
+        ? 'text-emerald-300'
+        : 'text-rose-300';
+  const targetChip =
+    targetDelta === null
+      ? 'border-white/10 bg-slate-950/50'
+      : onTarget
+        ? 'border-emerald-400/25 bg-emerald-400/10'
+        : 'border-rose-400/25 bg-rose-400/10';
+  const targetStatus =
+    targetDelta === null
+      ? ''
+      : onTarget
+        ? 'on target'
+        : targetDelta < 0
+          ? `${Math.abs(targetDelta).toFixed(1)} dB quiet`
+          : `${targetDelta.toFixed(1)} dB loud`;
+
+  const setMultiplier = (value: number): void => {
+    const rounded = Math.round(clamp(value, MIN_BOOST_MULTIPLIER, MAX_BOOST_MULTIPLIER) * 100) / 100;
+    setBoostMultiplier(rounded);
+    setMultiplierText(formatMultiplier(rounded));
+  };
+
+  const handleMultiplierChange = (raw: string): void => {
+    setMultiplierText(raw);
+    const parsed = Number(raw);
+    if (
+      raw.trim() !== '' &&
+      Number.isFinite(parsed) &&
+      parsed >= MIN_BOOST_MULTIPLIER &&
+      parsed <= MAX_BOOST_MULTIPLIER
+    ) {
+      setBoostMultiplier(parsed);
+    }
+  };
+
+  const handleMultiplierBlur = (): void => {
+    const parsed = Number(multiplierText);
+    if (multiplierText.trim() === '' || !Number.isFinite(parsed)) {
+      setMultiplierText(formatMultiplier(boostMultiplier));
+      return;
+    }
+    setMultiplier(parsed);
+  };
+
+  const matchTarget = (): void => {
+    if (baseLufs === null) return;
+    setMultiplier(10 ** ((TARGET_LUFS - baseLufs) / 20));
+  };
+
   const valid =
     name.trim().length > 0 &&
     segments.length > 0 &&
@@ -495,13 +734,21 @@ export function ClipEditor({
                   (segment) =>
                     time >= segment.startSeconds && time <= segment.endSeconds,
                 );
+                const boostedPeak = peak * boostGain;
+                const wouldClip = boostedPeak > 1;
                 return (
                   <span
                     key={index}
                     className={`min-h-[2px] flex-1 rounded-full transition-colors ${
-                      kept ? 'bg-cyan-300' : 'bg-slate-600/70'
+                      kept
+                        ? wouldClip
+                          ? 'bg-amber-300'
+                          : 'bg-cyan-300'
+                        : 'bg-slate-600/70'
                     }`}
-                    style={{ height: `${Math.max(3, Math.min(100, peak * 100))}%` }}
+                    style={{
+                      height: `${Math.max(3, Math.min(100, boostedPeak * 100))}%`,
+                    }}
                   />
                 );
               })}
@@ -631,6 +878,156 @@ export function ClipEditor({
         </div>
       </div>
 
+      <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.02]">
+        <button
+          type="button"
+          onClick={() => setVolumeOpen((open) => !open)}
+          aria-expanded={volumeOpen}
+          aria-controls="clip-volume-panel"
+          className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-white/[0.03]"
+        >
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Loudness &amp; frequency
+            <span className="font-normal text-slate-500">(optional)</span>
+          </span>
+          <span className="flex items-center gap-2 text-xs">
+            <span className="font-medium text-cyan-100">
+              ×{formatMultiplier(boostMultiplier)}
+            </span>
+            {currentLufs !== null ? (
+              <span
+                className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${targetChip} ${targetTone}`}
+              >
+                ≈{currentLufs.toFixed(1)} LUFS
+              </span>
+            ) : currentMeasurement ? (
+              <span className="rounded-md border border-rose-400/25 bg-rose-400/10 px-1.5 py-0.5 text-[11px] font-medium text-rose-300">
+                too quiet
+              </span>
+            ) : null}
+            <ChevronDown
+              className={`h-4 w-4 text-slate-400 transition-transform ${
+                volumeOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </span>
+        </button>
+
+        {volumeOpen && (
+          <div id="clip-volume-panel" className="border-t border-white/10 px-3 py-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="clip-multiplier"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300"
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                  Volume
+                </label>
+                <div className="flex items-center gap-1">
+                  <span className="text-sm text-slate-400">×</span>
+                  <input
+                    id="clip-multiplier"
+                    type="number"
+                    inputMode="decimal"
+                    min={MIN_BOOST_MULTIPLIER}
+                    max={MAX_BOOST_MULTIPLIER}
+                    step={0.05}
+                    value={multiplierText}
+                    onChange={(event) => handleMultiplierChange(event.target.value)}
+                    onBlur={handleMultiplierBlur}
+                    disabled={busy}
+                    className="w-20 rounded-lg border border-white/15 bg-slate-900/80 px-2.5 py-1.5 text-sm text-white outline-none transition focus:border-cyan-300/60 focus:ring-2 focus:ring-cyan-400/20 disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setMultiplier(1)}
+                    disabled={busy || boostMultiplier === 1}
+                    className="rounded-lg px-2 py-1 text-xs text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+                  >
+                    Reset
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 ${
+                  currentMeasurement ? targetChip : 'border-white/10 bg-slate-950/50'
+                }`}
+              >
+                <span className="text-[10px] uppercase tracking-wide text-slate-500">
+                  Loudness
+                </span>
+                {measureError && !currentMeasurement ? (
+                  <span className="text-xs text-rose-300">{measureError}</span>
+                ) : !currentMeasurement ? (
+                  <span className="inline-flex items-center gap-1 text-xs text-slate-400">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Measuring
+                  </span>
+                ) : currentLufs === null ? (
+                  <span className="text-xs text-rose-300">Too quiet</span>
+                ) : (
+                  <>
+                    <span className={`text-sm font-semibold ${targetTone}`}>
+                      ≈{currentLufs.toFixed(1)} LUFS
+                    </span>
+                    <span className={`text-[10px] ${targetTone}`}>{targetStatus}</span>
+                  </>
+                )}
+                <span className="text-[10px] text-slate-500">target {TARGET_LUFS}</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={matchTarget}
+                disabled={busy || measuring || baseLufs === null}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-400/90 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Target className="h-3.5 w-3.5" />
+                Match target
+              </button>
+            </div>
+
+            <div className="mt-4 border-t border-white/10 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-300">Frequency curve</p>
+                <div className="flex flex-wrap items-center gap-1">
+                  {EQ_PRESETS.map((preset) => {
+                    const active = gainsEqual(eqGains, preset.gains);
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setEqGains(preset.gains)}
+                        disabled={busy}
+                        aria-pressed={active}
+                        className={`rounded-lg border px-2 py-0.5 text-[11px] transition disabled:opacity-40 ${
+                          active
+                            ? 'border-cyan-300/60 bg-cyan-400/15 text-cyan-100'
+                            : 'border-white/10 text-slate-300 hover:bg-white/10 hover:text-white'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="mt-2">
+                <EqCurve gains={eqGains} onChange={setEqGains} disabled={busy} />
+              </div>
+              <p className="mt-2 text-xs text-slate-400">
+                Each point controls a frequency range. Drag it down to make that range
+                quieter, or up to make it louder. Cut lows to reduce rumble or hum; cut highs
+                to reduce hiss. Noise that overlaps the voice can only be reduced partially.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
       {shownError && (
         <p
           role="alert"
@@ -692,7 +1089,7 @@ export function ClipEditor({
           </button>
           <button
             type="button"
-            onClick={() => onConfirm(name.trim(), segments)}
+            onClick={() => onConfirm(name.trim(), segments, boostMultiplier, eqGains)}
             disabled={busy || !valid}
             className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-violet-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
           >

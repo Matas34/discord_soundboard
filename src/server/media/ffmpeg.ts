@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AppError, unprocessable } from '../http/errors';
-import type { ClipSegment } from '../../shared/types';
+import { EQ_BANDS, TARGET_LUFS, type ClipSegment } from '../../shared/types';
 
 const execFileAsync = promisify(execFile);
 
@@ -82,7 +82,7 @@ export async function probeMedia(filePath: string): Promise<ProbeResult> {
   };
 }
 
-function runFfmpeg(args: string[], failureMessage = 'The audio could not be converted.'): Promise<void> {
+function runFfmpeg(args: string[], failureMessage = 'The audio could not be converted.'): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
 
@@ -95,7 +95,7 @@ function runFfmpeg(args: string[], failureMessage = 'The audio could not be conv
       settled = true;
       if (timeout) clearTimeout(timeout);
       if (error) reject(error);
-      else resolve();
+      else resolve(stderr);
     };
 
     timeout = setTimeout(() => {
@@ -104,9 +104,8 @@ function runFfmpeg(args: string[], failureMessage = 'The audio could not be conv
     }, FFMPEG_TIMEOUT_MS);
 
     child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderr.length < 16_000) {
-        stderr += chunk.toString('utf8').slice(0, 16_000 - stderr.length);
-      }
+      stderr += chunk.toString('utf8');
+      if (stderr.length > 64_000) stderr = stderr.slice(-64_000);
     });
 
     child.on('error', (error: NodeJS.ErrnoException) => {
@@ -132,7 +131,7 @@ export function transcodeToMp3(
   inputPath: string,
   outputPath: string,
   maxDurationSeconds: number,
-): Promise<void> {
+): Promise<string> {
   return runFfmpeg([
     '-hide_banner',
     '-nostdin',
@@ -155,7 +154,7 @@ export function transcodeToMp3(
     '-ar',
     '48000',
     '-af',
-    'loudnorm=I=-16:TP=-1.5:LRA=11',
+    `loudnorm=I=${TARGET_LUFS}:TP=-1.5:LRA=11`,
     '-c:a',
     'libmp3lame',
     '-b:a',
@@ -167,21 +166,46 @@ export function transcodeToMp3(
 }
 
 /**
- * Cuts one or more sections out of an already-normalized MP3 and joins the
- * kept sections in order. Re-encoding keeps the cuts frame-accurate; no extra
- * loudness pass is applied so the saved clip matches the preview the user heard.
+ * Builds the filter chain that trims the kept sections, joins them in order,
+ * and applies the frequency curve. The returned string has no output label, so
+ * callers can append loudness/boost filters and label the result.
  */
-export function clipMp3Segments(
-  inputPath: string,
-  outputPath: string,
-  segments: ClipSegment[],
-): Promise<void> {
+function buildClipFilter(segments: ClipSegment[], eqGainsDb: number[]): string {
   const filters = segments.map(
     (segment, index) =>
       `[0:a]atrim=start=${segment.startSeconds}:end=${segment.endSeconds},asetpts=PTS-STARTPTS[a${index}]`,
   );
   const labels = segments.map((_, index) => `[a${index}]`).join('');
-  const filterComplex = `${filters.join(';')};${labels}concat=n=${segments.length}:v=0:a=1[out]`;
+  const eqFilter = EQ_BANDS.map((band, index) => {
+    const gainDb = eqGainsDb[index] ?? 0;
+    return gainDb === 0
+      ? ''
+      : `,equalizer=f=${band.frequency}:width_type=q:width=${band.q}:g=${gainDb}`;
+  }).join('');
+  return `${filters.join(';')};${labels}concat=n=${segments.length}:v=0:a=1${eqFilter}`;
+}
+
+/**
+ * Cuts one or more sections out of an already-normalized MP3 and joins the
+ * kept sections in order. Re-encoding keeps the cuts frame-accurate; no extra
+ * loudness pass is applied so the saved clip matches the preview the user
+ * heard. The optional frequency curve shapes background noise and the optional
+ * multiplier boosts quiet clips; a limiter guards against hard clipping.
+ */
+export function clipMp3Segments(
+  inputPath: string,
+  outputPath: string,
+  segments: ClipSegment[],
+  boostMultiplier = 1,
+  eqGainsDb: number[] = [],
+): Promise<string> {
+  const clipFilter = buildClipFilter(segments, eqGainsDb);
+  const needsLimiter =
+    boostMultiplier > 1 || eqGainsDb.some((gainDb) => gainDb > 0);
+  const boostFilter =
+    (boostMultiplier !== 1 ? `,volume=${boostMultiplier}` : '') +
+    (needsLimiter ? ',alimiter=limit=0.95:level=false:latency=true' : '');
+  const filterComplex = `${clipFilter}${boostFilter}[out]`;
 
   return runFfmpeg([
     '-hide_banner',
@@ -212,6 +236,78 @@ export function clipMp3Segments(
     'mp3',
     outputPath,
   ]);
+}
+
+export interface ClipLoudness {
+  lufs: number | null;
+  truePeakDb: number | null;
+}
+
+interface LoudnormResult {
+  input_i?: string;
+  input_tp?: string;
+}
+
+function parseLoudnormJson(stderr: string): LoudnormResult | null {
+  const marker = stderr.lastIndexOf('"input_i"');
+  if (marker === -1) return null;
+
+  const start = stderr.lastIndexOf('{', marker);
+  const end = stderr.indexOf('}', marker);
+  if (start === -1 || end === -1 || end <= start) return null;
+
+  try {
+    return JSON.parse(stderr.slice(start, end + 1)) as LoudnormResult;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Measures the integrated loudness (LUFS) of the selected sections after the
+ * frequency curve is applied, without the boost multiplier. The client adds
+ * the multiplier in dB (20 * log10) so it can update the readout live without
+ * another server round trip.
+ */
+export async function measureClipLoudness(
+  inputPath: string,
+  segments: ClipSegment[],
+  eqGainsDb: number[] = [],
+): Promise<ClipLoudness> {
+  const clipFilter = buildClipFilter(segments, eqGainsDb);
+  const filterComplex = `${clipFilter},loudnorm=I=${TARGET_LUFS}:TP=-1.5:LRA=11:print_format=json[out]`;
+
+  const stderr = await runFfmpeg(
+    [
+      '-hide_banner',
+      '-nostdin',
+      '-nostats',
+      '-loglevel',
+      'info',
+      '-protocol_whitelist',
+      'file,pipe',
+      '-i',
+      inputPath,
+      '-filter_complex',
+      filterComplex,
+      '-map',
+      '[out]',
+      '-f',
+      'null',
+      '-',
+    ],
+    'Could not measure the clip loudness.',
+  );
+
+  const parsed = parseLoudnormJson(stderr);
+  if (!parsed) return { lufs: null, truePeakDb: null };
+
+  const lufs = Number.parseFloat(parsed.input_i ?? '');
+  const truePeakDb = Number.parseFloat(parsed.input_tp ?? '');
+  return {
+    lufs: Number.isFinite(lufs) ? Math.round(lufs * 10) / 10 : null,
+    truePeakDb: Number.isFinite(truePeakDb) ? Math.round(truePeakDb * 10) / 10 : null,
+  };
 }
 
 function computePeaks(buffer: Buffer, buckets: number): number[] {

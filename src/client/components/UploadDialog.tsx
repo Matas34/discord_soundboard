@@ -151,6 +151,8 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
   const submitClip = async (
     finalName: string,
     segments: ClipSegment[],
+    boostMultiplier: number,
+    eqGainsDb: number[],
   ): Promise<void> => {
     if (!draft || phase === 'saving') return;
 
@@ -161,6 +163,8 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
       const { sound } = await finalizeDraft(draft.id, {
         name: finalName,
         segments,
+        boostMultiplier,
+        eqGainsDb,
         tagIds,
       });
       setDraft(null);
@@ -218,7 +222,9 @@ export function UploadDialog({ open, onClose, onUploaded }: UploadDialogProps) {
             busy={phase === 'saving'}
             error={error}
             onCancel={handleClose}
-            onConfirm={(finalName, segments) => void submitClip(finalName, segments)}
+            onConfirm={(finalName, segments, boostMultiplier, eqGainsDb) =>
+              void submitClip(finalName, segments, boostMultiplier, eqGainsDb)
+            }
           />
         ) : (
           <>

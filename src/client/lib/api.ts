@@ -6,6 +6,7 @@ import type {
   MeResponse,
   SoundDraftDto,
   SoundDto,
+  SoundLoudness,
   SoundSort,
   SoundWaveform,
   TagDto,
@@ -183,9 +184,30 @@ export function getDraftWaveform(id: string, signal?: AbortSignal): Promise<Soun
   });
 }
 
+export function measureDraftLoudness(
+  id: string,
+  input: { segments: ClipSegment[]; eqGainsDb?: number[] },
+  signal?: AbortSignal,
+): Promise<SoundLoudness> {
+  return apiFetch<SoundLoudness>(
+    `/api/sounds/drafts/${encodeURIComponent(id)}/loudness`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+      signal,
+    },
+  );
+}
+
 export function finalizeDraft(
   id: string,
-  input: { name: string; segments: ClipSegment[]; tagIds?: string[] },
+  input: {
+    name: string;
+    segments: ClipSegment[];
+    boostMultiplier?: number;
+    eqGainsDb?: number[];
+    tagIds?: string[];
+  },
 ): Promise<{ sound: SoundDto }> {
   return apiFetch<{ sound: SoundDto }>(
     `/api/sounds/drafts/${encodeURIComponent(id)}/finalize`,

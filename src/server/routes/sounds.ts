@@ -17,6 +17,7 @@ import { extractWaveform } from '../media/ffmpeg';
 import {
   createDraftFromUpload,
   finalizeDraft,
+  measureDraftLoudness,
   ALLOWED_EXTENSIONS,
   validateSoundName,
 } from '../media/upload';
@@ -31,7 +32,14 @@ import {
   getTagsForSounds,
   setSoundTags,
 } from '../services/tags';
-import type { SoundSort } from '../../shared/types';
+import {
+  EQ_BANDS,
+  EQ_MAX_GAIN_DB,
+  EQ_MIN_GAIN_DB,
+  MAX_BOOST_MULTIPLIER,
+  MIN_BOOST_MULTIPLIER,
+  type SoundSort,
+} from '../../shared/types';
 
 export interface SoundRoutesOptions {
   config: AppConfig;
@@ -58,10 +66,28 @@ const clipSegmentSchema = z.object({
   endSeconds: z.number().finite(),
 });
 
+const eqGainsSchema = z
+  .array(z.number().finite().min(EQ_MIN_GAIN_DB).max(EQ_MAX_GAIN_DB))
+  .length(EQ_BANDS.length)
+  .optional();
+
 const finalizeDraftBodySchema = z.object({
   name: z.string().max(100).optional(),
   segments: z.array(clipSegmentSchema).min(1).max(50),
+  boostMultiplier: z
+    .number()
+    .finite()
+    .min(MIN_BOOST_MULTIPLIER)
+    .max(MAX_BOOST_MULTIPLIER)
+    .optional()
+    .default(1),
+  eqGainsDb: eqGainsSchema,
   tagIds: z.array(z.string()).max(50).optional(),
+});
+
+const measureLoudnessBodySchema = z.object({
+  segments: z.array(clipSegmentSchema).min(1).max(50),
+  eqGainsDb: eqGainsSchema,
 });
 
 function canModify(
@@ -327,6 +353,22 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
   );
 
   app.post<{ Params: { id: string } }>(
+    '/api/sounds/drafts/:id/loudness',
+    async (request) => {
+      if (!request.auth) throw forbidden();
+      const draft = getOwnedDraft(request.params.id, request.auth.user.id);
+      const body = measureLoudnessBodySchema.parse(request.body);
+
+      return measureDraftLoudness({
+        config,
+        draft,
+        segments: body.segments,
+        eqGainsDb: body.eqGainsDb,
+      });
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
     '/api/sounds/drafts/:id/finalize',
     async (request) => {
       if (!request.auth) throw forbidden();
@@ -342,6 +384,8 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
         draft,
         requestedName: body.name,
         segments: body.segments,
+        boostMultiplier: body.boostMultiplier,
+        eqGainsDb: body.eqGainsDb,
       });
 
       if (tagIds.length > 0) setSoundTags(db, row.id, tagIds);
