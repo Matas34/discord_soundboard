@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
 import type { AppConfig } from '../config';
 import type { AppDatabase } from '../db/client';
 import { sounds, type SoundRow } from '../db/schema';
@@ -332,6 +333,136 @@ export async function finalizeDraft(input: FinalizeDraftInput): Promise<SoundRow
     }
 
     return row;
+  } catch (error) {
+    await fs.rm(tempOutput, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+export interface UpdateSoundFromDraftInput {
+  db: AppDatabase;
+  config: AppConfig;
+  draft: SoundDraft;
+  sound: SoundRow;
+  requestedName?: string;
+  segments: ClipSegment[];
+  boostMultiplier?: number;
+  eqGainsDb?: number[];
+}
+
+function isUnchangedClip(
+  segments: ClipSegment[],
+  sourceDurationSeconds: number,
+  boostMultiplier: number,
+  eqGainsDb: number[],
+): boolean {
+  if (boostMultiplier !== 1) return false;
+  if (eqGainsDb.some((gainDb) => gainDb !== 0)) return false;
+  if (segments.length !== 1) return false;
+  const segment = segments[0];
+  if (!segment) return false;
+  return (
+    Math.abs(segment.startSeconds) <= 0.01 &&
+    Math.abs(segment.endSeconds - sourceDurationSeconds) <= 0.05
+  );
+}
+
+/**
+ * Re-processes a draft copied from an existing sound and writes the result back
+ * onto that sound. When the clip, frequency curve, and multiplier are untouched
+ * the audio file is kept as-is, so renaming or retagging does not re-encode.
+ */
+export async function updateSoundFromDraft(
+  input: UpdateSoundFromDraftInput,
+): Promise<SoundRow> {
+  const {
+    db,
+    config,
+    draft,
+    sound,
+    requestedName,
+    segments,
+    boostMultiplier,
+    eqGainsDb,
+  } = input;
+  const probe = await probeMedia(draft.filePath);
+  const validatedSegments = validateClipSegments(
+    segments,
+    probe.durationSeconds,
+    config.maxOutputDurationSeconds,
+  );
+  const validatedBoostMultiplier = validateBoostMultiplier(boostMultiplier);
+  const validatedEqGainsDb = validateEqGainsDb(eqGainsDb);
+  const name = validateSoundName(requestedName ?? sound.name);
+  const now = Date.now();
+
+  if (
+    isUnchangedClip(
+      validatedSegments,
+      probe.durationSeconds,
+      validatedBoostMultiplier,
+      validatedEqGainsDb,
+    )
+  ) {
+    db.update(sounds)
+      .set({ name, updatedAt: now })
+      .where(eq(sounds.id, sound.id))
+      .run();
+    return { ...sound, name, updatedAt: now };
+  }
+
+  const newFileId = randomUUID();
+  const tempOutput = path.join(config.tmpDir, `${newFileId}.mp3`);
+  const newFileName = `${newFileId}.mp3`;
+  const newPath = path.join(config.soundsDir, newFileName);
+
+  try {
+    await clipMp3Segments(
+      draft.filePath,
+      tempOutput,
+      validatedSegments,
+      validatedBoostMultiplier,
+      validatedEqGainsDb,
+    );
+
+    const outputProbe = await probeMedia(tempOutput);
+
+    if (outputProbe.durationSeconds > config.maxOutputDurationSeconds + 0.5) {
+      throw unprocessable(
+        `Clips must be ${config.maxOutputDurationSeconds} seconds or shorter.`,
+        'TOO_LONG',
+      );
+    }
+
+    const stats = await fs.stat(tempOutput);
+    const durationMs = Math.max(1, Math.round(outputProbe.durationSeconds * 1000));
+    const sizeBytes = stats.size;
+    await fs.rename(tempOutput, newPath);
+
+    const updatedRow: SoundRow = {
+      ...sound,
+      name,
+      fileName: newFileName,
+      durationMs,
+      sizeBytes,
+      updatedAt: now,
+    };
+
+    try {
+      db.update(sounds)
+        .set({ name, fileName: newFileName, durationMs, sizeBytes, updatedAt: now })
+        .where(eq(sounds.id, sound.id))
+        .run();
+    } catch (error) {
+      await fs.rm(newPath, { force: true });
+      throw error;
+    }
+
+    await fs
+      .rm(path.join(config.soundsDir, path.basename(sound.fileName)), { force: true })
+      .catch(() => undefined);
+
+    return updatedRow;
   } catch (error) {
     await fs.rm(tempOutput, { force: true }).catch(() => undefined);
     throw error;

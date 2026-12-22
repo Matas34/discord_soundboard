@@ -107,6 +107,8 @@ interface ClipEditorProps {
   onTagIdsChange: (tagIds: string[]) => void;
   busy: boolean;
   error: string | null;
+  confirmLabel?: string;
+  busyLabel?: string;
   onCancel: () => void;
   onConfirm: (
     name: string,
@@ -125,6 +127,8 @@ export function ClipEditor({
   onTagIdsChange,
   busy,
   error,
+  confirmLabel = 'Add to soundboard',
+  busyLabel = 'Adding…',
   onCancel,
   onConfirm,
 }: ClipEditorProps) {
@@ -1094,7 +1098,7 @@ export function ClipEditor({
             className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-violet-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-            {busy ? 'Adding…' : 'Add to soundboard'}
+            {busy ? busyLabel : confirmLabel}
           </button>
         </div>
       </div>

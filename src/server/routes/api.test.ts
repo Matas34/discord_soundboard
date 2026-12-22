@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import { eq } from 'drizzle-orm';
 import { createApp } from '../app';
 import { createSession } from '../auth/session';
 import type { DbHandle } from '../db/client';
+import { sounds } from '../db/schema';
 import { DisabledBotService } from '../bot/service';
 import { DataLock } from '../services/data-lock';
 import { RealtimeService } from '../services/realtime';
@@ -136,6 +139,142 @@ describe('HTTP API permissions and auth', () => {
     });
     expect(deleteByAdmin.statusCode).toBe(204);
     expect(fs.existsSync(path.join(config.soundsDir, sound.fileName))).toBe(false);
+  });
+
+  it('edits existing sounds through edit drafts with owner/admin rules', async () => {
+    const { app: server, config, handle: dbHandle, tokens } = await setup();
+    const mp3Path = path.join(config.tmpDir, 'source.mp3');
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:duration=1',
+        '-c:a',
+        'libmp3lame',
+        '-b:a',
+        '64k',
+        mp3Path,
+      ],
+      { stdio: 'ignore' },
+    );
+    const sound = insertSound(dbHandle, config, {
+      createdBy: TEST_USER_ID,
+      name: 'Old name',
+      contents: fs.readFileSync(mp3Path),
+    });
+
+    const tagResponse = await server.inject({
+      method: 'POST',
+      url: '/api/tags',
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: { name: 'Keep' },
+    });
+    expect(tagResponse.statusCode).toBe(201);
+    const tagId = tagResponse.json().tag.id as string;
+
+    const forbiddenDraft = await server.inject({
+      method: 'POST',
+      url: `/api/sounds/${sound.id}/draft`,
+      headers: { cookie: `sid=${tokens.other}` },
+    });
+    expect(forbiddenDraft.statusCode).toBe(403);
+
+    const draftResponse = await server.inject({
+      method: 'POST',
+      url: `/api/sounds/${sound.id}/draft`,
+      headers: { cookie: `sid=${tokens.owner}` },
+    });
+    expect(draftResponse.statusCode).toBe(201);
+    const draft = draftResponse.json().draft as { id: string; durationMs: number };
+
+    const finalizeEditDraft = await server.inject({
+      method: 'POST',
+      url: `/api/sounds/drafts/${draft.id}/finalize`,
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: {
+        name: 'Should fail',
+        segments: [{ startSeconds: 0, endSeconds: draft.durationMs / 1000 }],
+      },
+    });
+    expect(finalizeEditDraft.statusCode).toBe(400);
+
+    const fullClip = [{ startSeconds: 0, endSeconds: draft.durationMs / 1000 }];
+    const metadataOnly = await server.inject({
+      method: 'POST',
+      url: `/api/sounds/${sound.id}/update`,
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: {
+        draftId: draft.id,
+        name: 'New name',
+        segments: fullClip,
+        tagIds: [tagId],
+      },
+    });
+    expect(metadataOnly.statusCode).toBe(200);
+    expect(metadataOnly.json().sound.name).toBe('New name');
+    expect(metadataOnly.json().sound.id).toBe(sound.id);
+    expect(metadataOnly.json().sound.tags.map((tag: { id: string }) => tag.id)).toEqual([
+      tagId,
+    ]);
+    expect(
+      dbHandle.db
+        .select()
+        .from(sounds)
+        .where(eq(sounds.id, sound.id))
+        .get()?.fileName,
+    ).toBe(sound.fileName);
+    expect(fs.existsSync(path.join(config.soundsDir, sound.fileName))).toBe(true);
+
+    const reusedDraft = await server.inject({
+      method: 'POST',
+      url: `/api/sounds/${sound.id}/update`,
+      headers: { cookie: `sid=${tokens.owner}` },
+      payload: {
+        draftId: draft.id,
+        name: 'Again',
+        segments: fullClip,
+      },
+    });
+    expect(reusedDraft.statusCode).toBe(404);
+
+    const secondDraftResponse = await server.inject({
+      method: 'POST',
+      url: `/api/sounds/${sound.id}/draft`,
+      headers: { cookie: `sid=${tokens.admin}` },
+    });
+    expect(secondDraftResponse.statusCode).toBe(201);
+    const secondDraft = secondDraftResponse.json().draft as {
+      id: string;
+      durationMs: number;
+    };
+
+    const audioUpdate = await server.inject({
+      method: 'POST',
+      url: `/api/sounds/${sound.id}/update`,
+      headers: { cookie: `sid=${tokens.admin}` },
+      payload: {
+        draftId: secondDraft.id,
+        name: 'Boosted',
+        segments: [{ startSeconds: 0, endSeconds: secondDraft.durationMs / 1000 }],
+        boostMultiplier: 2,
+        tagIds: [],
+      },
+    });
+    expect(audioUpdate.statusCode).toBe(200);
+    expect(audioUpdate.json().sound.name).toBe('Boosted');
+    expect(audioUpdate.json().sound.tags).toEqual([]);
+
+    const updatedRow = dbHandle.db
+      .select()
+      .from(sounds)
+      .where(eq(sounds.id, sound.id))
+      .get();
+    expect(updatedRow?.fileName).not.toBe(sound.fileName);
+    expect(fs.existsSync(path.join(config.soundsDir, sound.fileName))).toBe(false);
+    expect(fs.existsSync(path.join(config.soundsDir, updatedRow!.fileName))).toBe(true);
   });
 
   it('creates, lists, and deletes tags for any authenticated user', async () => {

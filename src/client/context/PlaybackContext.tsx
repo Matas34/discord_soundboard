@@ -33,16 +33,16 @@ interface PlaybackContextValue {
   connected: boolean;
   volume: number;
   muted: boolean;
-  playSound: (soundId: string) => Promise<'local' | 'discord'>;
+  playSound: (soundId: string, version?: number) => Promise<'local' | 'discord'>;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
 }
 
 const PlaybackContext = createContext<PlaybackContextValue | null>(null);
 
-async function playLocal(soundId: string): Promise<'local'> {
+async function playLocal(soundId: string, version?: number): Promise<'local'> {
   try {
-    await audioEngine.play(soundId);
+    await audioEngine.play(soundId, version);
   } catch {
     throw new Error(
       'Could not play the sound. Check your browser audio permissions.',
@@ -175,10 +175,10 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
   }, [queryClient, userId]);
 
   const playSound = useCallback(
-    async (soundId: string): Promise<'local' | 'discord'> => {
+    async (soundId: string, version?: number): Promise<'local' | 'discord'> => {
       const activeSocket = socketRef.current;
       if (!activeSocket?.connected) {
-        return playLocal(soundId);
+        return playLocal(soundId, version);
       }
 
       const result = await requestPlay(activeSocket, soundId);
@@ -189,7 +189,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
         toast.warning(result.warning);
       }
       if (result.mode === 'local') {
-        return playLocal(soundId);
+        return playLocal(soundId, version);
       }
       return 'discord';
     },

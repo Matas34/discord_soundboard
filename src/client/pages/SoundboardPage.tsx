@@ -1,7 +1,8 @@
 import { useDeferredValue, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Inbox, Search, Tags, X } from 'lucide-react';
-import type { MeResponse, SoundSort } from '../../shared/types';
+import type { MeResponse, SoundDto, SoundSort } from '../../shared/types';
+import { EditSoundDialog } from '../components/EditSoundDialog';
 import { Header } from '../components/Header';
 import { SoundCard } from '../components/SoundCard';
 import { Spinner } from '../components/Spinner';
@@ -22,6 +23,7 @@ export function SoundboardPage({ me }: SoundboardPageProps) {
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
+  const [editingSound, setEditingSound] = useState<SoundDto | null>(null);
 
   const tagsQuery = useQuery({
     queryKey: ['tags'],
@@ -159,7 +161,12 @@ export function SoundboardPage({ me }: SoundboardPageProps) {
             }`}
           >
             {sounds.map((sound) => (
-              <SoundCard key={sound.id} sound={sound} me={me} />
+              <SoundCard
+                key={sound.id}
+                sound={sound}
+                me={me}
+                onEdit={setEditingSound}
+              />
             ))}
           </div>
         )}
@@ -175,6 +182,20 @@ export function SoundboardPage({ me }: SoundboardPageProps) {
           void queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
         }}
       />
+
+      {editingSound && (
+        <EditSoundDialog
+          key={editingSound.id}
+          sound={editingSound}
+          onClose={() => setEditingSound(null)}
+          onSaved={() => {
+            setEditingSound(null);
+            void queryClient.invalidateQueries({ queryKey: ['sounds'] });
+            void queryClient.invalidateQueries({ queryKey: ['tags'] });
+            void queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
+          }}
+        />
+      )}
 
       <TagManagerDialog
         open={tagManagerOpen}

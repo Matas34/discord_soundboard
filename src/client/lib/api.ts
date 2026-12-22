@@ -218,6 +218,33 @@ export function finalizeDraft(
   );
 }
 
+export function createEditDraft(soundId: string): Promise<SoundDraftDto> {
+  return apiFetch<{ draft: SoundDraftDto }>(
+    `/api/sounds/${encodeURIComponent(soundId)}/draft`,
+    { method: 'POST' },
+  ).then((result) => result.draft);
+}
+
+export function updateSoundClip(
+  soundId: string,
+  input: {
+    draftId: string;
+    name: string;
+    segments: ClipSegment[];
+    boostMultiplier?: number;
+    eqGainsDb?: number[];
+    tagIds?: string[];
+  },
+): Promise<{ sound: SoundDto }> {
+  return apiFetch<{ sound: SoundDto }>(
+    `/api/sounds/${encodeURIComponent(soundId)}/update`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
 export function deleteDraft(id: string): Promise<void> {
   return apiFetch<void>(`/api/sounds/drafts/${encodeURIComponent(id)}`, {
     method: 'DELETE',

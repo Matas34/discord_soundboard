@@ -11,7 +11,7 @@ class AudioEngine {
     return this.volume;
   }
 
-  async play(soundId: string): Promise<void> {
+  async play(soundId: string, version?: number): Promise<void> {
     // Re-triggering the same sound restarts it instead of layering copies.
     const existing = this.active.get(soundId);
     if (existing) {
@@ -22,7 +22,8 @@ class AudioEngine {
       existing.load();
     }
 
-    const audio = new Audio(`/api/sounds/${encodeURIComponent(soundId)}/audio`);
+    const query = version !== undefined ? `?v=${version}` : '';
+    const audio = new Audio(`/api/sounds/${encodeURIComponent(soundId)}/audio${query}`);
     audio.preload = 'auto';
     audio.volume = this.volume;
     this.active.set(soundId, audio);

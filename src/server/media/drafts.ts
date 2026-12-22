@@ -10,6 +10,8 @@ export interface SoundDraft {
   durationMs: number;
   createdAt: number;
   waveform?: number[];
+  /** Set when the draft was copied from an existing sound for editing. */
+  sourceSoundId?: string;
 }
 
 const DEFAULT_DRAFT_TTL_MS = 30 * 60 * 1000;

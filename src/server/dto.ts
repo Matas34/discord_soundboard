@@ -28,6 +28,7 @@ export function toSoundDto(
     durationMs: sound.durationMs,
     sizeBytes: sound.sizeBytes,
     createdAt: sound.createdAt,
+    updatedAt: sound.updatedAt,
     playCount: sound.playCount,
     uploader: toUserSummary(uploader),
     tags,

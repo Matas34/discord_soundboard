@@ -13,11 +13,12 @@ import { toSoundDraftDto, toSoundDto } from '../dto';
 import { AppError, badRequest, forbidden, locked, notFound, tooLarge } from '../http/errors';
 import { ByteLimitTransform } from '../http/byte-limit';
 import { DraftStore, type SoundDraft } from '../media/drafts';
-import { extractWaveform } from '../media/ffmpeg';
+import { extractWaveform, probeMedia } from '../media/ffmpeg';
 import {
   createDraftFromUpload,
   finalizeDraft,
   measureDraftLoudness,
+  updateSoundFromDraft,
   ALLOWED_EXTENSIONS,
   validateSoundName,
 } from '../media/upload';
@@ -88,6 +89,21 @@ const finalizeDraftBodySchema = z.object({
 const measureLoudnessBodySchema = z.object({
   segments: z.array(clipSegmentSchema).min(1).max(50),
   eqGainsDb: eqGainsSchema,
+});
+
+const updateSoundFromDraftBodySchema = z.object({
+  draftId: z.string().min(1),
+  name: z.string().max(100).optional(),
+  segments: z.array(clipSegmentSchema).min(1).max(50),
+  boostMultiplier: z
+    .number()
+    .finite()
+    .min(MIN_BOOST_MULTIPLIER)
+    .max(MAX_BOOST_MULTIPLIER)
+    .optional()
+    .default(1),
+  eqGainsDb: eqGainsSchema,
+  tagIds: z.array(z.string()).max(50).optional(),
 });
 
 function canModify(
@@ -374,6 +390,9 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
       if (!request.auth) throw forbidden();
       if (dataLock.locked) throw locked(dataLock.currentReason ?? undefined);
       const draft = getOwnedDraft(request.params.id, request.auth.user.id);
+      if (draft.sourceSoundId) {
+        throw badRequest('This draft is for editing an existing sound.');
+      }
       const body = finalizeDraftBodySchema.parse(request.body);
       const tagIds = body.tagIds ?? [];
       assertTagsExist(db, tagIds);
@@ -409,6 +428,92 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
     },
   );
 
+  app.post<{ Params: { id: string } }>('/api/sounds/:id/draft', async (request, reply) => {
+    if (!request.auth) throw forbidden();
+    if (dataLock.locked) throw locked(dataLock.currentReason ?? undefined);
+
+    const row = db.select().from(sounds).where(eq(sounds.id, request.params.id)).get();
+    if (!row) throw notFound('Sound not found.');
+    if (!canModify(request.auth.user.id, request.auth.isAdmin, row.createdBy)) {
+      throw forbidden('You can only edit your own sounds.');
+    }
+
+    const sourcePath = path.join(config.soundsDir, path.basename(row.fileName));
+    let sourceStats;
+    try {
+      sourceStats = await fs.stat(sourcePath);
+    } catch {
+      throw notFound('The audio file is missing.');
+    }
+    if (!sourceStats.isFile()) throw notFound('The audio file is missing.');
+
+    const id = randomUUID();
+    await fs.mkdir(config.tmpDir, { recursive: true });
+    const draftPath = path.join(config.tmpDir, `draft-${id}.mp3`);
+
+    try {
+      await fs.copyFile(sourcePath, draftPath);
+      const probe = await probeMedia(draftPath);
+
+      const draft: SoundDraft = {
+        id,
+        userId: request.auth.user.id,
+        filePath: draftPath,
+        name: row.name,
+        originalFileName: path.basename(row.fileName),
+        durationMs: Math.max(1, Math.round(probe.durationSeconds * 1000)),
+        createdAt: Date.now(),
+        sourceSoundId: row.id,
+      };
+
+      drafts.add(draft);
+      return reply.code(201).send({ draft: toSoundDraftDto(draft, config) });
+    } catch (error) {
+      await fs.rm(draftPath, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  });
+
+  app.post<{ Params: { id: string } }>('/api/sounds/:id/update', async (request) => {
+    if (!request.auth) throw forbidden();
+    if (dataLock.locked) throw locked(dataLock.currentReason ?? undefined);
+
+    const body = updateSoundFromDraftBodySchema.parse(request.body);
+    const draft = getOwnedDraft(body.draftId, request.auth.user.id);
+    if (draft.sourceSoundId !== request.params.id) {
+      throw badRequest('This edit session does not match the sound.');
+    }
+
+    const row = db.select().from(sounds).where(eq(sounds.id, request.params.id)).get();
+    if (!row) throw notFound('Sound not found.');
+    if (!canModify(request.auth.user.id, request.auth.isAdmin, row.createdBy)) {
+      throw forbidden('You can only edit your own sounds.');
+    }
+
+    const tagIds = body.tagIds !== undefined ? assertTagsExist(db, body.tagIds) : undefined;
+
+    const updated = await updateSoundFromDraft({
+      db,
+      config,
+      draft,
+      sound: row,
+      requestedName: body.name,
+      segments: body.segments,
+      boostMultiplier: body.boostMultiplier,
+      eqGainsDb: body.eqGainsDb,
+    });
+
+    if (tagIds !== undefined) setSoundTags(db, updated.id, tagIds);
+    await drafts.remove(draft.id);
+
+    const uploader = db.select().from(users).where(eq(users.id, updated.createdBy)).get();
+    if (!uploader) throw notFound('The sound uploader no longer exists.');
+
+    const sound = toSoundDto(updated, uploader, getTagsForSound(db, updated.id));
+    realtime.emitSoundUpdated(sound);
+    return { sound };
+  });
+
   app.get<{ Params: { id: string } }>('/api/sounds/:id/audio', async (request, reply) => {
     if (!request.auth) throw forbidden();
     const row = db.select().from(sounds).where(eq(sounds.id, request.params.id)).get();
@@ -424,7 +529,7 @@ export const soundRoutes: FastifyPluginAsync<SoundRoutesOptions> = async (app, o
 
     if (!stats.isFile()) throw notFound('The audio file is missing.');
 
-    const etag = `"sound-${row.id}"`;
+    const etag = `"sound-${row.id}-${row.updatedAt}"`;
     if (request.headers['if-none-match'] === etag) {
       return reply.code(304).header('ETag', etag).send();
     }

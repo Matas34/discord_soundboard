@@ -16,6 +16,7 @@ export interface SoundDto {
   durationMs: number;
   sizeBytes: number;
   createdAt: number;
+  updatedAt: number;
   playCount: number;
   uploader: UserSummary;
   tags: TagDto[];
