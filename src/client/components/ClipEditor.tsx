@@ -26,6 +26,8 @@ import {
   type SoundLoudness,
 } from '../../shared/types';
 import { getDraftWaveform, measureDraftLoudness } from '../lib/api';
+import { volumeToGain } from '../lib/volume';
+import { usePlayback } from '../context/PlaybackContext';
 import { EqCurve } from './EqCurve';
 import { Spinner } from './Spinner';
 import { TagPicker } from './TagPicker';
@@ -132,6 +134,8 @@ export function ClipEditor({
   onCancel,
   onConfirm,
 }: ClipEditorProps) {
+  const playback = usePlayback();
+  const appGain = playback.muted ? 0 : volumeToGain(playback.volume);
   const duration = Math.max(0.001, draft.durationMs / 1000);
   const maxLength = Math.max(
     Math.min(MIN_CLIP_SECONDS, duration),
@@ -165,8 +169,11 @@ export function ClipEditor({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
+  const masterGainRef = useRef<GainNode | null>(null);
   const eqFiltersRef = useRef<BiquadFilterNode[]>([]);
   const boostMultiplierRef = useRef(boostMultiplier);
+  const appGainRef = useRef(appGain);
+  appGainRef.current = appGain;
   const eqGainsRef = useRef(eqGains);
   const dragRef = useRef<{ kind: DragHandle; index: number } | null>(null);
   const moveOriginRef = useRef<{
@@ -216,6 +223,7 @@ export function ClipEditor({
         .webkitAudioContext;
     let context: AudioContext | null = null;
     let gainNode: GainNode | null = null;
+    let masterGain: GainNode | null = null;
     let eqFilters: BiquadFilterNode[] = [];
 
     if (AudioContextClass) {
@@ -238,18 +246,24 @@ export function ClipEditor({
           tail = filter;
           return filter;
         });
-        tail.connect(audioContext.destination);
+        masterGain = audioContext.createGain();
+        masterGain.gain.value = appGainRef.current;
+        tail.connect(masterGain);
+        masterGain.connect(audioContext.destination);
 
         audioContextRef.current = audioContext;
         gainNodeRef.current = gainNode;
+        masterGainRef.current = masterGain;
         eqFiltersRef.current = eqFilters;
       } catch {
         if (context) void context.close().catch(() => undefined);
         context = null;
         gainNode = null;
+        masterGain = null;
         eqFilters = [];
         audioContextRef.current = null;
         gainNodeRef.current = null;
+        masterGainRef.current = null;
         eqFiltersRef.current = [];
       }
     }
@@ -270,6 +284,7 @@ export function ClipEditor({
       audio.load();
       if (audioRef.current === audio) audioRef.current = null;
       if (gainNodeRef.current === gainNode) gainNodeRef.current = null;
+      if (masterGainRef.current === masterGain) masterGainRef.current = null;
       if (audioContextRef.current === context) audioContextRef.current = null;
       if (eqFiltersRef.current === eqFilters) eqFiltersRef.current = [];
       if (context) void context.close().catch(() => undefined);
@@ -284,9 +299,20 @@ export function ClipEditor({
       gainNode.gain.setValueAtTime(boostMultiplier, context.currentTime);
     } else {
       const audio = audioRef.current;
-      if (audio) audio.volume = Math.min(1, boostMultiplier);
+      if (audio) audio.volume = Math.min(1, boostMultiplier) * appGainRef.current;
     }
   }, [boostMultiplier]);
+
+  useEffect(() => {
+    const context = audioContextRef.current;
+    const masterGain = masterGainRef.current;
+    if (context && masterGain) {
+      masterGain.gain.setValueAtTime(appGain, context.currentTime);
+    } else {
+      const audio = audioRef.current;
+      if (audio) audio.volume = Math.min(1, boostMultiplierRef.current) * appGain;
+    }
+  }, [appGain]);
 
   useEffect(() => {
     eqGainsRef.current = eqGains;
