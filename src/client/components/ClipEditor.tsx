@@ -10,6 +10,7 @@ import {
   Loader2,
   Pause,
   Play,
+  RotateCcw,
   Scissors,
   SlidersHorizontal,
   Target,
@@ -102,6 +103,42 @@ function totalDuration(segments: ClipSegment[]): number {
   );
 }
 
+interface WaveformView {
+  startSeconds: number;
+  endSeconds: number;
+}
+
+/**
+ * Zooms the waveform to the kept region while leaving a visible margin of
+ * clipped audio on either side so handles can be pulled back out.
+ */
+function computeWaveformView(
+  segments: ClipSegment[],
+  durationSeconds: number,
+): WaveformView {
+  if (segments.length === 0) {
+    return { startSeconds: 0, endSeconds: durationSeconds };
+  }
+
+  const keptStart = Math.min(...segments.map((segment) => segment.startSeconds));
+  const keptEnd = Math.max(...segments.map((segment) => segment.endSeconds));
+  const keptSpan = Math.max(0, keptEnd - keptStart);
+
+  if (keptStart <= 0.001 && keptEnd >= durationSeconds - 0.001) {
+    return { startSeconds: 0, endSeconds: durationSeconds };
+  }
+
+  const margin = Math.max(0.5, keptSpan * 0.15);
+  const startSeconds = Math.max(0, keptStart - margin);
+  const endSeconds = Math.min(durationSeconds, keptEnd + margin);
+
+  if (endSeconds - startSeconds < 0.05) {
+    return { startSeconds: 0, endSeconds: durationSeconds };
+  }
+
+  return { startSeconds, endSeconds };
+}
+
 interface ClipEditorProps {
   draft: SoundDraftDto;
   initialName: string;
@@ -152,6 +189,7 @@ export function ClipEditor({
   const [undoStack, setUndoStack] = useState<ClipSegment[][]>([]);
   const [cutMode, setCutMode] = useState(false);
   const [cutSelection, setCutSelection] = useState<ClipSegment | null>(null);
+  const [frozenView, setFrozenView] = useState<WaveformView | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [boostMultiplier, setBoostMultiplier] = useState(1);
@@ -185,6 +223,11 @@ export function ClipEditor({
   const playIndexRef = useRef(0);
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
+
+  const view = frozenView ?? computeWaveformView(segments, duration);
+  const viewDuration = Math.max(0.001, view.endSeconds - view.startSeconds);
+  const timeToPercent = (time: number): number =>
+    ((time - view.startSeconds) / viewDuration) * 100;
 
   const loudnessKey = JSON.stringify({ segments, eqGainsDb: eqGains });
 
@@ -439,8 +482,9 @@ export function ClipEditor({
 
   const timeAt = (clientX: number): number => {
     const rect = waveformRef.current?.getBoundingClientRect();
-    if (!rect || rect.width === 0) return 0;
-    return clamp(((clientX - rect.left) / rect.width) * duration, 0, duration);
+    if (!rect || rect.width === 0) return view.startSeconds;
+    const ratio = (clientX - rect.left) / rect.width;
+    return clamp(view.startSeconds + ratio * viewDuration, view.startSeconds, view.endSeconds);
   };
 
   const beginDrag =
@@ -449,6 +493,7 @@ export function ClipEditor({
       event.preventDefault();
       event.stopPropagation();
       setLocalError(null);
+      setFrozenView(view);
       dragRef.current = { kind, index };
       if (kind === 'move') {
         const segment = segmentsRef.current[index];
@@ -473,7 +518,7 @@ export function ClipEditor({
       const rect = waveformRef.current?.getBoundingClientRect();
       if (!rect || rect.width === 0) return;
       const currentSegments = segmentsRef.current;
-      const delta = ((event.clientX - origin.clientX) / rect.width) * duration;
+      const delta = ((event.clientX - origin.clientX) / rect.width) * viewDuration;
       const length = origin.endSeconds - origin.startSeconds;
       const previousEnd = currentSegments[drag.index - 1]?.endSeconds ?? 0;
       const nextStart = currentSegments[drag.index + 1]?.startSeconds ?? duration;
@@ -541,6 +586,7 @@ export function ClipEditor({
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     setSegments((current) => normalizeSegments(current));
+    setFrozenView(null);
   };
 
   const applyCut = (anchorSeconds: number, currentSeconds: number): void => {
@@ -606,6 +652,7 @@ export function ClipEditor({
     event.preventDefault();
     setLocalError(null);
     stopPreview();
+    setFrozenView(view);
     const time = timeAt(event.clientX);
     cutDragRef.current = { anchorSeconds: time, currentSeconds: time };
     setCutSelection({ startSeconds: time, endSeconds: time });
@@ -631,6 +678,7 @@ export function ClipEditor({
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     setCutSelection(null);
+    setFrozenView(null);
     applyCut(drag.anchorSeconds, drag.currentSeconds);
   };
 
@@ -638,6 +686,7 @@ export function ClipEditor({
     setLocalError(null);
     setCutMode((current) => !current);
     setCutSelection(null);
+    setFrozenView(null);
     stopPreview();
   };
 
@@ -648,10 +697,26 @@ export function ClipEditor({
     setSegments(previous);
     setLocalError(null);
     setCutMode(false);
+    setCutSelection(null);
+    setFrozenView(null);
+    stopPreview();
+  };
+
+  const resetClip = (): void => {
+    setSegments([{ startSeconds: 0, endSeconds: maxLength }]);
+    setUndoStack([]);
+    setLocalError(null);
+    setCutMode(false);
+    setCutSelection(null);
+    setFrozenView(null);
     stopPreview();
   };
 
   const keptSeconds = totalDuration(segments);
+  const isFullClip =
+    segments.length === 1 &&
+    (segments[0]?.startSeconds ?? 0) <= EPSILON &&
+    (segments[0]?.endSeconds ?? 0) >= maxLength - EPSILON;
   const boostGain = boostMultiplier;
   const currentMeasurement =
     measurement && measurement.key === loudnessKey ? measurement : null;
@@ -757,9 +822,14 @@ export function ClipEditor({
         >
           {peaks ? (
             <div className="absolute inset-0 flex items-center gap-px px-1">
-              {peaks.map((peak, index) => {
+              {peaks.map((_, index) => {
                 const ratio = peaks.length > 1 ? index / (peaks.length - 1) : 0;
-                const time = ratio * duration;
+                const time = view.startSeconds + ratio * viewDuration;
+                const peakIndex =
+                  peaks.length > 1
+                    ? Math.round((time / duration) * (peaks.length - 1))
+                    : 0;
+                const peak = peaks[clamp(peakIndex, 0, peaks.length - 1)] ?? 0;
                 const kept = segments.some(
                   (segment) =>
                     time >= segment.startSeconds && time <= segment.endSeconds,
@@ -794,8 +864,8 @@ export function ClipEditor({
           )}
 
           {segments.map((segment, index) => {
-            const left = (segment.startSeconds / duration) * 100;
-            const width = ((segment.endSeconds - segment.startSeconds) / duration) * 100;
+            const left = timeToPercent(segment.startSeconds);
+            const width = ((segment.endSeconds - segment.startSeconds) / viewDuration) * 100;
             return (
               <div
                 key={index}
@@ -845,9 +915,10 @@ export function ClipEditor({
             <div
               className="pointer-events-none absolute inset-y-0 border-x-2 border-rose-400/80 bg-rose-500/20"
               style={{
-                left: `${(cutSelection.startSeconds / duration) * 100}%`,
+                left: `${timeToPercent(cutSelection.startSeconds)}%`,
                 width: `${
-                  ((cutSelection.endSeconds - cutSelection.startSeconds) / duration) * 100
+                  ((cutSelection.endSeconds - cutSelection.startSeconds) / viewDuration) *
+                  100
                 }%`,
               }}
             />
@@ -860,7 +931,7 @@ export function ClipEditor({
             ) && (
               <div
                 className="pointer-events-none absolute inset-y-0 z-10 w-px bg-white/90"
-                style={{ left: `${(playhead / duration) * 100}%` }}
+                style={{ left: `${timeToPercent(playhead)}%` }}
               />
             )}
         </div>
@@ -1106,6 +1177,17 @@ export function ClipEditor({
               Undo cut
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={resetClip}
+            disabled={busy || isFullClip}
+            title="Restore the full clip length"
+            className="inline-flex items-center gap-2 rounded-xl border border-white/15 px-4 py-2 text-sm font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-40"
+          >
+            <RotateCcw className="h-4 w-4" />
+            Reset clip
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
